@@ -10,6 +10,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ### Added
 
+- macOS app: **the official Smart Connect (Windows / Microsoft Store) app icon** — `AppIcon.icns`
+  and every `AppIcon.iconset` size are regenerated from `macapp/AppIconSource.png`, masked into
+  the macOS rounded-square shape with transparent margins and a subtle drop shadow.
+  `macapp/make-icon.swift` reads the artwork and rebuilds both the iconset and the icns.
+- macOS app: **custom notification banners with the phone app's real icon** — phone
+  notifications no longer go through `UNUserNotificationCenter` (whose banners always draw
+  SmartConnect's own app icon). A floating SwiftUI banner in the top-right corner shows the
+  source Android app's launcher icon (falling back to a coloured symbol tile until its icon is
+  cached), the title, app name and body—OTP digits still bulleted—with inline Reply, Copy OTP and
+  the phone's action pills. Up to three banners stack, pause auto-dismiss on hover or while
+  replying, update/remove with the notification's key, and respect the *Banner and sound /
+  Banner only / Off* setting. The Notifications page and panel rows show the same source icon.
+- macOS app: **notification delivery setting — Banner and sound (default), Banner only (silent) or
+  Off**. Settings ✓ *Notifications* picks how the phone's notifications reach the Mac: the default
+  keeps the notification banner and its alert sound, *Banner only* shows the banner quietly, and *Off*
+  raises no banner and no sound at all — the notification still appears in SmartConnect's own
+  Notifications page (its reply/action buttons stay usable). The foreground `willPresent` path plays
+  no sound unless the mode asks for it, and the update-available notice follows the same sound
+  choice. Calls keep their floating card in every mode. Stored as `notificationDelivery` in
+  defaults; read fresh per notification, so a change applies to the next one.
 - macOS app: **theme setting — System (default), Light or Dark**. Settings ✓ *Appearance* has a
   **Theme** picker; System follows the Mac's Light/Dark mode, while Light and Dark force the app's
   own appearance across the main window, the menu-bar panel and sheets. The choice applies
@@ -145,6 +165,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ### Fixed
 
+- macOS app: **phone notification banners no longer vanish straight away** — the phone sends a
+  remove event (svc 5/37) only ~130–250 ms after posting some notifications as part of its sync
+  cleanup, which closed the new floating banner before it could be read. A banner that has just
+  appeared now ignores premature removals for 1.5 s and still dismisses normally after that; a
+  real remove from the phone still marks the notification handled.
 - macOS app: **the pairing QR sheet closes itself once the phone connects** — after the code is scanned and the daemon reports the phone connected, the sheet dismisses instead of staying up until *Done*. It stays open if the phone never connects, so the code is still there to retry. The sheet is now just the title and the code; the *"On the phone, open Smart Connect, tap +, and scan this code"* line is gone.
 - macOS app: **Pair from the menu bar opens the QR sheet**. The card's Pair action and the *Pair new phone…* row now ask the main window's Phone page to present the pairing sheet; previously they only generated a payload and opened the window, which stayed on whatever page it was on, so no QR appeared.
 - macOS app: the **device name in the menu-bar card keeps a fixed size** while switching between the Messages and Notifications sections. It no longer uses `minimumScaleFactor` (which shrank the text when the panel's width shifted); long names truncate instead.
@@ -210,6 +235,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ### Changed
 
+- macOS app: **menu-bar panel visual polish** — lighter ultra-thin glass materials, regular-weight
+  quick-action icons, softer row hover and divider strokes, and a semibold panel title.
 - macOS app: the **menu-bar popover follows a Tether-style layout** — a title row with a live Connected/Paired/offline dot, a device card with the phone outline, the phone name in bold and Wi-Fi / battery / mobile-signal pills, round quick actions (Connect-Disconnect or Pair, Mirror, Desktop, SMS, Alerts), and full-width Open / Settings… / Quit rows with hover highlights. *Settings…* now opens the main window on its Settings page.
 - macOS app: **Messages and Notifications are part of the menu-bar icon row** instead of a segmented picker. The card's **SMS** and **Alerts** circles switch the panel below the card and fill with the accent colour while their panel is open; tapping the selected one again returns to the Phone panel. With the picker gone the card keeps the full width of the popover, so the device name no longer shifts between sections.
 - macOS app: the menu panel no longer repeats the **Connect / Pair / Screen share / Desktop** row under the device card (the card's round actions replace it). *Pair new phone…* remains as a menu row while a phone is paired, so pairing is still reachable when the card shows Connect or Disconnect.

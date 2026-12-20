@@ -54,8 +54,8 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 <details open>
 <summary><h2>Install</h2></summary>
 
-1. Download **`SmartConnect-0.1.2.dmg`** from the
-   [v0.1.2 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v0.1.2).
+1. Download **`SmartConnect-0.1.3.dmg`** from the
+   [v0.1.3 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v0.1.3).
 2. Open the disk image and drag **SmartConnect** into **Applications**.
 3. Launch it. It has no Dock icon by default and lives in the **menu bar** (click the phone glyph
    to open the panel, or *Open* to show the main window).
@@ -115,7 +115,7 @@ its protocol work with the Linux project, so details on each service live in the
 
 | Feature | Status | Notes |
 |---|---|---|
-| Phone notifications with quick reply | ✅ | Shown in the menu-bar panel, the Notifications page and as macOS banners. Reply from the panel or the window. |
+| Phone notifications with quick reply | ✅ | Shown in the menu-bar panel, the Notifications page and as floating banners with the source app's real icon. Reply from a banner, the panel or the window. |
 | Copy OTP | ✅ | A one-time code in a notification (or an SMS) copies itself to the Mac's pasteboard on arrival while the banner hides the code behind bullets; *Copy OTP* stays as a fallback. See [Copy OTP](#copy-otp). |
 | Notification action buttons ("Mark as read", ...) | 🟡 | Sent to the phone through a short, windowless app-streaming session, as the Windows app does. |
 | Open on phone | 🟡 | Opens the app in a streamed window for apps that have no reply action. |
@@ -247,6 +247,11 @@ The Settings page has:
   pairing state live in the state folder, so they survive the switch. **View release** is the
   manual way: the release page opens in your browser (dmg, `brew`, a fresh
   [build](#build-from-source)).
+- **Notifications** — how the phone's notifications reach the Mac: *Banner and sound* (default),
+  *Banner only* (the banner shows quietly) or *Off* (no banner and no sound; the notification still
+  appears in the app's Notifications page). Banners show the source app's own icon, with inline
+  reply, Copy OTP and the phone's action buttons. Calls keep their floating card in every mode.
+  The choice is remembered and applies to the next notification.
 - **Theme** — *System* (default), *Light* or *Dark*. System follows the Mac's appearance; the
   forced modes theme the whole app (main window, menu-bar panel and sheets) immediately and are
   remembered across launches.

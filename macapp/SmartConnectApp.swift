@@ -977,6 +977,7 @@ final class DaemonClient: ObservableObject {
     /// but move it into the "Earlier" (already handled) section.
     func markHandled(key: String) {
         handledKeys.insert(key)
+        NotificationBannerController.shared.remove(key: key)
         if key == ongoingCall?.key {
             ongoingCall = nil // call over: its notification was removed on the phone
             ongoingCallSince = nil
@@ -990,6 +991,7 @@ final class DaemonClient: ObservableObject {
     func removeNote(key: String) {
         bridgeNotifications.removeAll { $0.key == key }
         hiddenKeys.insert(key)
+        NotificationBannerController.shared.remove(key: key)
         if key == ongoingCall?.key {
             ongoingCall = nil
             ongoingCallSince = nil
@@ -1004,6 +1006,7 @@ final class DaemonClient: ObservableObject {
     func removeAllHandled() {
         for key in handledKeys {
             hiddenKeys.insert(key)
+            NotificationBannerController.shared.remove(key: key)
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
         }
         bridgeNotifications.removeAll { handledKeys.contains($0.key) }
@@ -1159,6 +1162,609 @@ struct NotificationFrame: Codable {
     var isCall: Bool?
 }
 
+/// One phone notification shown in a custom floating banner. Unlike UNUserNotificationCenter,
+/// which always draws SmartConnect's own app icon, this carries the source phone app's cached
+/// launcher icon (`iconPath`) so each banner shows the app that actually posted it.
+struct NotificationBannerItem: Equatable {
+    let key: String
+    let service: Int
+    let app: String
+    let pkg: String
+    let title: String
+    let body: String
+    let iconPath: String?
+    let replyable: Bool
+    let actions: [NotificationAction]
+    let otp: String?
+    let isCall: Bool
+    var codeCopied: Bool = false
+}
+
+/// The real Android source app icon (Gmail, Phone, Messages, WhatsApp, ...), clipped to the
+/// rounded-square shape macOS uses for notification icons. Falls back to a coloured symbol tile
+/// when the daemon has not cached a launcher icon yet — never SmartConnect's own app icon.
+struct NotificationSourceIcon: View {
+    let iconPath: String?
+    let pkg: String
+    let app: String
+    var size: CGFloat = 38
+
+    var body: some View {
+        Group {
+            if let path = iconPath, !path.isEmpty,
+               let image = NSImage(contentsOfFile: path), image.size.width > 0, image.size.height > 0 {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+            } else {
+                let style = fallbackStyle
+                ZStack {
+                    RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                        .fill(LinearGradient(colors: [style.top, style.bottom],
+                                             startPoint: .top, endPoint: .bottom))
+                    Image(systemName: style.symbol)
+                        .font(.system(size: size * 0.46, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: size, height: size)
+                .overlay(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var fallbackStyle: (symbol: String, top: Color, bottom: Color) {
+        let p = pkg.lowercased()
+        let a = app.lowercased()
+        if p.contains("dialer") || p.contains("telecom") || p.contains("incallui") || a == "phone" {
+            return ("phone.fill", Color(red: 0.20, green: 0.78, blue: 0.35),
+                    Color(red: 0.14, green: 0.54, blue: 0.24))
+        }
+        if p.contains("gm") || p.contains("mail") || p.contains("outlook") || a.contains("mail") {
+            return ("envelope.fill", Color(red: 0.23, green: 0.62, blue: 1.0),
+                    Color(red: 0.0, green: 0.40, blue: 0.80))
+        }
+        if p.contains("mms") || p.contains("messaging") || p.contains("sms")
+            || p.contains("whatsapp") || a.contains("message") || a.contains("whatsapp") {
+            return ("message.fill", Color(red: 0.20, green: 0.78, blue: 0.35),
+                    Color(red: 0.12, green: 0.56, blue: 0.24))
+        }
+        return ("bell.fill", Color(red: 0.28, green: 0.75, blue: 1.0),
+                Color(red: 0.04, green: 0.52, blue: 1.0))
+    }
+}
+
+private struct NotificationBannerButton: Identifiable {
+    enum Kind {
+        case copyOTP
+        case reply
+        case open
+        case action(Int)
+    }
+    let id: String
+    let title: String
+    let kind: Kind
+}
+
+/// Lays action pills out left to right and wraps onto another row instead of truncating long
+/// labels or overflowing the 360 pt banner.
+private struct NotificationBannerFlowLayout: Layout {
+    var spacing: CGFloat = 6
+    var rowSpacing: CGFloat = 6
+
+    private struct Row {
+        var indices: [Int] = []
+        var widths: [CGFloat] = []
+        var height: CGFloat = 0
+    }
+
+    private func rows(for subviews: Subviews, width: CGFloat) -> [Row] {
+        var result: [Row] = []
+        var current = Row()
+        var used: CGFloat = 0
+        for index in subviews.indices {
+            let ideal = subviews[index].sizeThatFits(.unspecified)
+            let itemWidth = width.isFinite ? min(ideal.width, width) : ideal.width
+            let needed = current.indices.isEmpty ? itemWidth : used + spacing + itemWidth
+            if !current.indices.isEmpty && needed > width {
+                result.append(current)
+                current = Row()
+                used = 0
+            }
+            used = current.indices.isEmpty ? itemWidth : used + spacing + itemWidth
+            current.indices.append(index)
+            current.widths.append(itemWidth)
+            current.height = max(current.height, ideal.height)
+        }
+        if !current.indices.isEmpty { result.append(current) }
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let proposed = proposal.width ?? .infinity
+        let width = proposed.isFinite ? proposed : 10_000
+        let laidOut = rows(for: subviews, width: width)
+        let height = laidOut.reduce(0) { $0 + $1.height } + CGFloat(max(0, laidOut.count - 1)) * rowSpacing
+        let natural = laidOut.map { row in
+            row.widths.reduce(0, +) + CGFloat(max(0, row.widths.count - 1)) * spacing
+        }.max() ?? 0
+        return CGSize(width: proposed.isFinite ? proposed : natural, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(for: subviews, width: bounds.width) {
+            var x = bounds.minX
+            for (position, index) in row.indices.enumerated() {
+                let itemWidth = row.widths[position]
+                subviews[index].place(
+                    at: CGPoint(x: x, y: y), anchor: .topLeading,
+                    proposal: ProposedViewSize(width: itemWidth, height: row.height)
+                )
+                x += itemWidth + spacing
+            }
+            y += row.height + rowSpacing
+        }
+    }
+}
+
+private struct NotificationBannerBackground: View {
+    var body: some View {
+        RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .fill(.ultraThinMaterial)
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+    }
+}
+
+/// AppKit-backed reply field so it becomes first responder immediately when the banner's Reply
+/// pill is clicked, and Return submits the reply.
+private struct NotificationReplyField: NSViewRepresentable {
+    let text: Binding<String>
+    let onSubmit: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.placeholderString = "Reply…"
+        field.font = .systemFont(ofSize: 12.5)
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.focusRingType = .none
+        field.delegate = context.coordinator
+        field.target = context.coordinator
+        field.action = #selector(Coordinator.submit(_:))
+        DispatchQueue.main.async { [weak field] in
+            guard let field, let window = field.window else { return }
+            window.makeFirstResponder(field)
+        }
+        return field
+    }
+
+    func updateNSView(_ nsView: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if nsView.stringValue != text.wrappedValue {
+            nsView.stringValue = text.wrappedValue
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: NotificationReplyField
+        init(_ parent: NotificationReplyField) { self.parent = parent }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text.wrappedValue = field.stringValue
+        }
+
+        @objc func submit(_ sender: NSTextField) {
+            parent.text.wrappedValue = sender.stringValue
+            parent.onSubmit()
+        }
+    }
+}
+
+private struct NotificationBannerView: View {
+    static let width: CGFloat = 360
+
+    let item: NotificationBannerItem
+    let onHover: (Bool) -> Void
+    let onDismiss: () -> Void
+    let onOpen: () -> Void
+    let onNamedAction: (Int) -> Void
+    let onCopyOTP: () -> Void
+    let onReplyStarted: () -> Void
+    let onReplyCancelled: () -> Void
+    let onReply: (String) -> Void
+
+    // Manual State expansion: Command Line Tools ship SwiftUI without the macro plugin.
+    private var _replying: State<Bool> = State(initialValue: false)
+    private var replying: Bool {
+        get { _replying.wrappedValue }
+        nonmutating set { _replying.wrappedValue = newValue }
+    }
+    private var _replyText: State<String> = State(initialValue: "")
+    private var replyText: String {
+        get { _replyText.wrappedValue }
+        nonmutating set { _replyText.wrappedValue = newValue }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                Button {
+                    if !replying { onOpen() }
+                } label: {
+                    HStack(alignment: .top, spacing: 11) {
+                        NotificationSourceIcon(iconPath: item.iconPath, pkg: item.pkg,
+                                               app: item.app, size: 38)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if !item.app.isEmpty && item.app != item.title {
+                                Text(item.app)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if !item.body.isEmpty {
+                                Text(item.body)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.primary.opacity(0.86))
+                                    .lineLimit(3)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if item.codeCopied {
+                                Label("OTP copied to clipboard", systemImage: "checkmark.circle.fill")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Color.primary.opacity(0.08)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
+            }
+
+            if replying {
+                HStack(spacing: 8) {
+                    NotificationReplyField(text: _replyText.projectedValue, onSubmit: submitReply)
+                        .frame(height: 24)
+                    Button("Send") { submitReply() }
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.accentColor))
+                        .foregroundStyle(.white)
+                        .buttonStyle(.plain)
+                        .disabled(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(replyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1)
+                    Button("Cancel") {
+                        replying = false
+                        replyText = ""
+                        onReplyCancelled()
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                }
+            } else if !actions.isEmpty {
+                NotificationBannerFlowLayout(spacing: 6, rowSpacing: 6) {
+                    ForEach(actions) { action in
+                        Button {
+                            switch action.kind {
+                            case .reply:
+                                replying = true
+                                onReplyStarted()
+                            case .copyOTP:
+                                onCopyOTP()
+                            case .open:
+                                onOpen()
+                            case .action(let id):
+                                onNamedAction(id)
+                            }
+                        } label: {
+                            Text(action.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .help(action.title)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(width: Self.width, alignment: .leading)
+        .background(NotificationBannerBackground())
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .onHover { hovering in onHover(hovering) }
+    }
+
+    private var actions: [NotificationBannerButton] {
+        var out: [NotificationBannerButton] = []
+        if let otp = item.otp, !otp.isEmpty {
+            out.append(NotificationBannerButton(id: "copyotp", title: "Copy OTP", kind: .copyOTP))
+        }
+        if item.replyable {
+            out.append(NotificationBannerButton(id: "reply", title: "Reply", kind: .reply))
+            for action in item.actions where !action.reply {
+                out.append(NotificationBannerButton(id: "a\(action.id)", title: action.name,
+                                                    kind: .action(action.id)))
+            }
+        } else {
+            let openTitle = MacAppCounterpart.hasCounterpart(app: item.app, pkg: item.pkg)
+                ? "Open on Mac" : "Open on phone"
+            out.append(NotificationBannerButton(id: "open", title: openTitle, kind: .open))
+            for action in item.actions where !action.reply {
+                out.append(NotificationBannerButton(id: "a\(action.id)", title: action.name,
+                                                    kind: .action(action.id)))
+            }
+        }
+        return out
+    }
+
+    private func submitReply() {
+        let text = replyText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        onReply(text)
+    }
+}
+
+/// Sorts a nonactivating panel that can still take keyboard focus for inline replies.
+private final class NotificationBannerPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Floating notification banners in the top-right corner, shaped like Continoid's: the source
+/// app's real icon, title/app/body, inline reply and action pills, up to three stacked at once.
+/// Banners pause their auto-dismiss while hovered or while a reply is being typed.
+@MainActor
+final class NotificationBannerController: NSObject {
+    static let shared = NotificationBannerController()
+
+    private final class Entry {
+        var item: NotificationBannerItem
+        let panel: NotificationBannerPanel
+        let host: NSHostingController<AnyView>
+        let shownAt = Date()
+        var dismissWork: DispatchWorkItem?
+        var hovered = false
+
+        init(item: NotificationBannerItem, panel: NotificationBannerPanel,
+             host: NSHostingController<AnyView>) {
+            self.item = item
+            self.panel = panel
+            self.host = host
+        }
+    }
+
+    private var entries: [Entry] = []
+    private let maxVisible = 3
+    private let autoHideDelay: TimeInterval = 6.5
+    /// The phone sends its remove event (svc 5 and 37) almost immediately after posting some
+    /// notifications as part of its own sync cleanup (seen ~130–250 ms after event 0). Treating
+    /// that as a real dismissal closed our banner before it could be read; an active banner is
+    /// therefore kept on screen for at least this long before a remove event may clear it.
+    private let minimumVisibleTime: TimeInterval = 1.5
+
+    override init() {
+        super.init()
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification,
+                     NSWorkspace.sessionDidResignActiveNotification] {
+            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.async { @MainActor in self?.hideAll() }
+            }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.async { @MainActor in self?.hideAll() }
+        }
+    }
+
+    func show(_ item: NotificationBannerItem, sound: Bool) {
+        if let idx = entries.firstIndex(where: { $0.item.key == item.key }) {
+            let entry = entries.remove(at: idx)
+            entry.item = item
+            entry.host.rootView = makeRootView(for: item)
+            entry.hovered = entry.panel.frame.contains(NSEvent.mouseLocation)
+            entries.insert(entry, at: 0)
+            scheduleAutoHide(for: item.key)
+            layoutStack()
+        } else {
+            while entries.count >= maxVisible {
+                if let oldest = entries.last {
+                    closeEntry(key: oldest.item.key)
+                }
+            }
+            let host = NSHostingController(rootView: makeRootView(for: item))
+            host.sizingOptions = [.preferredContentSize]
+            let panel = NotificationBannerPanel(
+                contentRect: NSRect(x: 0, y: 0, width: NotificationBannerView.width, height: 62),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered, defer: true
+            )
+            panel.contentViewController = host
+            panel.identifier = NSUserInterfaceItemIdentifier("app.smartconnect.notification.\(item.key)")
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = true
+            panel.isFloatingPanel = true
+            panel.becomesKeyOnlyIfNeeded = true
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue - 2)
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            panel.hidesOnDeactivate = false
+            panel.isReleasedWhenClosed = false
+            panel.animationBehavior = .none
+            panel.alphaValue = 0
+            entries.insert(Entry(item: item, panel: panel, host: host), at: 0)
+            layoutStack()
+            panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                panel.animator().alphaValue = 1
+            }
+            scheduleAutoHide(for: item.key)
+        }
+        if sound, let sound = NSSound(named: NSSound.Name("Tink")) {
+            sound.volume = 0.45
+            sound.play()
+        }
+    }
+
+    /// True while `key` has a banner that has only just appeared. The phone's own cleanup sends
+    /// removals for these within a fraction of a second, which must not cancel the banner.
+    func ignoresPrematureRemoval(key: String) -> Bool {
+        guard let entry = entries.first(where: { $0.item.key == key }) else { return false }
+        return Date().timeIntervalSince(entry.shownAt) < minimumVisibleTime
+    }
+
+    func remove(key: String) {
+        closeEntry(key: key)
+    }
+
+    func hideAll() {
+        let keys = entries.map { $0.item.key }
+        for key in keys { closeEntry(key: key) }
+    }
+
+    /// Marks the notification's OTP as already copied to the pasteboard (without ever showing
+    /// the digits). If its banner is gone, a short confirmation banner takes its place using
+    /// the same source app icon (`fallback`).
+    func markCodeCopied(key: String, fallback: NotificationBannerItem) {
+        guard let entry = entries.first(where: { $0.item.key == key }) else {
+            show(fallback, sound: false)
+            return
+        }
+        entry.item.codeCopied = true
+        entry.host.rootView = makeRootView(for: entry.item)
+        scheduleAutoHide(for: key)
+        layoutStack()
+    }
+
+    private func makeRootView(for item: NotificationBannerItem) -> AnyView {
+        AnyView(NotificationBannerView(
+            item: item,
+            onHover: { [weak self] hovering in self?.setHovered(hovering, key: item.key) },
+            onDismiss: { [weak self] in self?.closeEntry(key: item.key) },
+            onOpen: { [weak self] in
+                if item.key.hasPrefix("otp-copy:") {
+                    self?.closeEntry(key: item.key)
+                    return
+                }
+                guard !item.isCall else { return }
+                DaemonClient.shared.openOnPhone(key: item.key, service: item.service,
+                                                app: item.app, pkg: item.pkg)
+                self?.closeEntry(key: item.key)
+            },
+            onNamedAction: { [weak self] id in
+                DaemonClient.shared.runAction(key: item.key, service: item.service, actionID: id)
+                self?.closeEntry(key: item.key)
+            },
+            onCopyOTP: { [weak self] in
+                if let otp = item.otp { OTPFinder.copyToPasteboard(otp) }
+                self?.closeEntry(key: item.key)
+            },
+            onReplyStarted: { [weak self] in self?.beginReply(key: item.key) },
+            onReplyCancelled: { [weak self] in self?.setHovered(false, key: item.key) },
+            onReply: { [weak self] text in
+                DaemonClient.shared.reply(key: item.key, text: text)
+                self?.closeEntry(key: item.key)
+            }
+        ))
+    }
+
+    private func beginReply(key: String) {
+        guard let entry = entries.first(where: { $0.item.key == key }) else { return }
+        entry.hovered = true
+        entry.dismissWork?.cancel()
+        entry.dismissWork = nil
+        entry.panel.makeKey()
+    }
+
+    private func setHovered(_ hovering: Bool, key: String) {
+        guard let entry = entries.first(where: { $0.item.key == key }) else { return }
+        entry.hovered = hovering
+        if hovering {
+            entry.dismissWork?.cancel()
+            entry.dismissWork = nil
+        } else {
+            scheduleAutoHide(for: key)
+        }
+    }
+
+    private func scheduleAutoHide(for key: String) {
+        guard let entry = entries.first(where: { $0.item.key == key }) else { return }
+        entry.dismissWork?.cancel()
+        entry.dismissWork = nil
+        guard !entry.hovered else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.closeEntry(key: key)
+            }
+        }
+        entry.dismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + autoHideDelay, execute: work)
+    }
+
+    private func closeEntry(key: String) {
+        guard let idx = entries.firstIndex(where: { $0.item.key == key }) else { return }
+        let entry = entries.remove(at: idx)
+        entry.dismissWork?.cancel()
+        entry.panel.orderOut(nil)
+        entry.panel.close()
+        layoutStack()
+    }
+
+    private func layoutStack() {
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let visible = screen.visibleFrame
+        let margin: CGFloat = 16
+        let gap: CGFloat = 10
+        var topY = visible.maxY - margin
+        for entry in entries {
+            entry.host.view.layoutSubtreeIfNeeded()
+            let size = entry.host.view.fittingSize
+            let height = max(62, size.height)
+            entry.panel.setContentSize(NSSize(width: NotificationBannerView.width, height: height))
+            let x = visible.maxX - NotificationBannerView.width - margin
+            let y = max(visible.minY + margin, topY - height)
+            entry.panel.setFrameOrigin(NSPoint(x: x, y: y))
+            topY = y - gap
+        }
+    }
+}
+
 final class NotificationBridge: NSObject {
     static let shared = NotificationBridge()
     private var started = false
@@ -1199,8 +1805,15 @@ final class NotificationBridge: NSObject {
     @MainActor private func present(_ frame: NotificationFrame) {
         guard frame.type == "notification", let key = frame.key else {
             if frame.type == "remove", let key = frame.key {
+                // The phone posts then removes some notifications almost immediately as part of
+                // its sync cleanup; don't let that wipe the banner before the user can see it.
+                if NotificationBannerController.shared.ignoresPrematureRemoval(key: key) {
+                    NSLog("SmartConnect: notifications: keeping \(key) visible past a premature remove")
+                    return
+                }
                 // Dismissed on the phone: keep it listed in the app, but as already handled.
                 DaemonClient.shared.markHandled(key: key)
+                NotificationBannerController.shared.remove(key: key)
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
                 UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [key])
             }
@@ -1240,39 +1853,40 @@ final class NotificationBridge: NSObject {
             NSLog("SmartConnect: notifications: \(key) is a call: the call card handles it (no UN banner)")
             return
         }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.subtitle = app
+        // Silenced completely: the notification was still recorded above (the Notifications page
+        // lists it), but no macOS banner, no sound and no auto-copy is raised. Calls keep their
+        // floating card — that path returned above.
+        if !NotificationDelivery.bannerEnabled {
+            NSLog("SmartConnect: notifications: \(key) not shown (notifications are off)")
+            return
+        }
         // Sensitive: a code-bearing notification never shows its code. The banner carries the
         // message with the digits bulleted out; the code itself is read from the phone's
         // Messages and put on the clipboard (`autoCopyCode`), which then says only that it
-        // happened. The "Copy OTP" action stays as a fallback and pulls the code out of
-        // `userInfo`, never off the screen.
-        content.body = otp == nil ? body : (OTPFinder.masked(body) ?? body)
-        content.sound = .default
-        content.threadIdentifier = key
-        content.userInfo = ["key": key, "service": frame.service ?? 5, "app": app,
-                            "pkg": frame.pkg ?? "", "isCall": frame.isCall == true,
-                            "otp": otp ?? ""]
-        content.categoryIdentifier = registerCategory(for: frame)
-
-        let attachmentPath = frame.picture ?? frame.icon
-        if let path = attachmentPath, FileManager.default.fileExists(atPath: path) {
-            if let attachment = try? UNNotificationAttachment(identifier: "attachment", url: URL(fileURLWithPath: path), options: nil) {
-                content.attachments = [attachment]
-            }
-        }
-
-        let request = UNNotificationRequest(identifier: key, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request) { error in
-            if let error {
-                NSLog("SmartConnect: failed to deliver notification \(key): \(error)")
-            }
-        }
+        // happened. The "Copy OTP" action stays as a fallback and pulls the code out of the
+        // bridged frame, never off the screen.
+        let shownBody = otp == nil ? body : (OTPFinder.masked(body) ?? body)
+        // A custom floating banner (not UNUserNotificationCenter) keeps the phone app's real
+        // launcher icon instead of always drawing SmartConnect's icon. It also carries inline
+        // reply and the phone's action buttons directly.
+        let item = NotificationBannerItem(
+            key: key,
+            service: frame.service ?? 5,
+            app: app,
+            pkg: frame.pkg ?? "",
+            title: title,
+            body: shownBody,
+            iconPath: frame.icon,
+            replyable: frame.replyable == true,
+            actions: frame.actions ?? [],
+            otp: otp,
+            isCall: frame.isCall == true
+        )
+        NotificationBannerController.shared.show(item, sound: NotificationDelivery.soundEnabled)
         // A sensitive notification copies itself: nothing to read off the screen, nothing to
         // tap. The message store answers first, the notification text is only the fallback.
         if otp != nil {
-            Task { await self.autoCopyCode(key: key, sender: title, hint: otp) }
+            Task { await self.autoCopyCode(key: key, sender: title, hint: otp, app: app, icon: frame.icon) }
         }
     }
 
@@ -1282,7 +1896,8 @@ final class NotificationBridge: NSObject {
     /// notification mirrors; a code found there is used only when it agrees with the
     /// notification's own text (or the notification carried none), so this never copies a
     /// different code than the one belonging to this notification.
-    @MainActor private func autoCopyCode(key: String, sender: String, hint: String?) async {
+    @MainActor private func autoCopyCode(key: String, sender: String, hint: String?,
+                                         app: String, icon: String?) async {
         let code = await Self.codeFromMessages(sender: sender, hint: hint) ?? hint
         guard let code else {
             NSLog("SmartConnect: notifications: \(key) carries no code: nothing to copy")
@@ -1293,11 +1908,23 @@ final class NotificationBridge: NSObject {
         if autoCopied[key]?.code == code { return }
         autoCopied[key] = (code, now)
         OTPFinder.copyToPasteboard(code)
-        let confirm = UNMutableNotificationContent()
-        confirm.title = "OTP copied"
-        confirm.body = "The code from \(sender) is on your clipboard."
-        let request = UNNotificationRequest(identifier: "otp-copy:\(key)", content: confirm, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
+        // Confirm in the notification's own banner (never with the digits). If that banner is
+        // already gone, post a short custom one with the same source app icon.
+        let confirm = NotificationBannerItem(
+            key: "otp-copy:\(key)",
+            service: 5,
+            app: app,
+            pkg: "",
+            title: "OTP copied",
+            body: "The code from \(sender) is on your clipboard.",
+            iconPath: icon,
+            replyable: false,
+            actions: [],
+            otp: nil,
+            isCall: false,
+            codeCopied: true
+        )
+        NotificationBannerController.shared.markCodeCopied(key: key, fallback: confirm)
         NSLog("SmartConnect: notifications: auto-copied the code for \(key)")
     }
 
@@ -1400,7 +2027,11 @@ extension NotificationBridge: UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,
                                 withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .sound, .list])
+        // Foreground delivery: keep the banner and list, but only play the alert sound when the
+        // setting asks for it (a silent mode also stays quiet while SmartConnect is frontmost).
+        var options: UNNotificationPresentationOptions = [.banner, .list]
+        if NotificationDelivery.soundEnabled { options.insert(.sound) }
+        completionHandler(options)
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -1505,6 +2136,25 @@ enum AppAppearance {
         default: NSApp.appearance = nil
         }
     }
+}
+
+/// How the phone's notifications reach the Mac. `bannerSound` (the default) shows a macOS banner
+/// with the system alert sound, `bannerOnly` shows the banner quietly, and `off` keeps the
+/// notification in SmartConnect's own Notifications page but raises no banner and no sound at all.
+/// Read fresh on every frame, so a change in Settings applies to the next notification.
+enum NotificationDelivery {
+    static let key = "notificationDelivery"
+    static let bannerSound = "bannerSound"
+    static let bannerOnly = "bannerOnly"
+    static let off = "off"
+
+    static var current: String {
+        UserDefaults.standard.string(forKey: key) ?? bannerSound
+    }
+    /// False when banners are silenced completely (the notification still lands in the app's list).
+    static var bannerEnabled: Bool { current != off }
+    /// True only in the default mode: `bannerOnly` and `off` are silent.
+    static var soundEnabled: Bool { current == bannerSound }
 }
 
 @MainActor
@@ -1777,7 +2427,7 @@ struct MenuContent: View {
             // Title row, Tether-style: app name on the left, live connection state on the right.
             HStack(spacing: 6) {
                 Text("Smart Connect")
-                    .font(.system(.title3, design: .default, weight: .bold))
+                    .font(.system(.title3, design: .default, weight: .semibold))
                 Spacer()
                 Circle()
                     .fill(connectionColor)
@@ -1817,8 +2467,8 @@ struct MenuContent: View {
                 }
             }
             .padding(12)
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.07)))
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.05)))
 
             // Menu-style rows: Open, Settings, Quit.
             VStack(spacing: 1) {
@@ -1860,7 +2510,8 @@ struct MenuContent: View {
                     // between the Messages and Notifications sections, and the name must not
                     // change size when it does. Long names truncate instead.
                     Text(deviceName(s))
-                        .font(.system(.title2, design: .default, weight: .bold))
+                        .font(.system(.body, design: .default, weight: .medium))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     HStack(spacing: 6) {
@@ -1917,11 +2568,9 @@ struct MenuContent: View {
         .padding(14)
         .background(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.regularMaterial)
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color.primary.opacity(0.05))))
+                .fill(.ultraThinMaterial))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .strokeBorder(Color.primary.opacity(0.10)))
+            .strokeBorder(Color.white.opacity(0.15)))
     }
 
     private func quickAction(icon: String, label: String, enabled: Bool,
@@ -1930,14 +2579,14 @@ struct MenuContent: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(selected ? Color.white
-                                     : (enabled ? Color.primary : Color.secondary))
-                    .frame(width: 46, height: 46)
+                                     : (enabled ? Color.secondary : Color.secondary.opacity(0.6)))
+                    .frame(width: 44, height: 44)
                     .background(Circle().fill(selected ? Color.accentColor
-                                                : Color.primary.opacity(0.07)))
+                                                : Color.primary.opacity(0.04)))
                     .overlay(Circle().strokeBorder(selected ? Color.clear
-                                                     : Color.primary.opacity(0.08)))
+                                                     : Color.primary.opacity(0.06)))
                 Text(label)
                     .font(.caption2)
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
@@ -2051,16 +2700,18 @@ private struct MenuRowButton: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 14, weight: .regular))
+                    .foregroundStyle(.secondary)
                     .frame(width: 20)
                 Text(title)
-                    .font(.system(.callout, design: .default, weight: .medium))
+                    .font(.system(.callout, design: .default, weight: .regular))
+                    .foregroundStyle(.primary)
                 Spacer()
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(_hover.wrappedValue ? Color.primary.opacity(0.07) : Color.clear))
+                .fill(_hover.wrappedValue ? Color.primary.opacity(0.06) : Color.clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -2480,10 +3131,8 @@ struct MenuNotificationsSection: View {
 
     private func noteRow(_ note: PhoneNotification, isHandled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack {
-                Image(systemName: isHandled ? "envelope.open" : "envelope")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 16)
                 Text(note.app).font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 if isHandled {
@@ -3089,7 +3738,8 @@ struct NotificationsView: View {
 
     private func noteRow(_ note: PhoneNotification, isHandled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack {
+            HStack(spacing: 6) {
+                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 18)
                 Text(isHandled ? note.app + " · handled" : note.app)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -3870,7 +4520,7 @@ final class UpdateChecker: ObservableObject {
         let content = UNMutableNotificationContent()
         content.title = "SmartConnect \(release.tag) is available"
         content.body = "You have \(version). Settings → Updates has the details."
-        content.sound = .default
+        content.sound = NotificationDelivery.soundEnabled ? .default : nil
         content.userInfo = ["updateURL": release.url]
         let request = UNNotificationRequest(identifier: "update-available", content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
@@ -4211,6 +4861,11 @@ struct SettingsView: View {
         get { _appStreamOrientation.wrappedValue }
         nonmutating set { _appStreamOrientation.wrappedValue = newValue }
     }
+    private var _notificationDelivery: State<String> = State(initialValue: NotificationDelivery.current)
+    private var notificationDelivery: String {
+        get { _notificationDelivery.wrappedValue }
+        nonmutating set { _notificationDelivery.wrappedValue = newValue }
+    }
     private var _error: State<String?> = State(initialValue: nil)
     private var error: String? {
         get { _error.wrappedValue }
@@ -4292,6 +4947,20 @@ struct SettingsView: View {
                     }
                 }
                 Text("Checks the project's GitHub releases once at launch (a new version announces itself with a notification, once per release) and whenever you press the button. *Download and Install* fetches the release's disk image, replaces this copy with it and starts the new one — the app restarts, your settings and pairing state stay in the state folder. A release ships without an image (or you prefer your own way), *View release* opens the page in your browser.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Notifications") {
+                Picker("Phone notifications", selection: _notificationDelivery.projectedValue) {
+                    Text("Banner and sound").tag(NotificationDelivery.bannerSound)
+                    Text("Banner only (no sound)").tag(NotificationDelivery.bannerOnly)
+                    Text("Off (no banner or sound)").tag(NotificationDelivery.off)
+                }
+                .onChange(of: notificationDelivery) { value in
+                    // Read fresh on every notification, so this applies from the next one on.
+                    UserDefaults.standard.set(value, forKey: NotificationDelivery.key)
+                }
+                Text("How the phone's notifications reach the Mac. **Banner and sound** (the default) shows a floating banner with the source app's icon and plays the alert sound; **Banner only** shows the banner quietly; **Off** raises no banner and no sound — the notification still appears in SmartConnect's own Notifications page. Calls keep their floating card in every mode.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
