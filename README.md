@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/img/app-icon.png" width="128" alt="Smart Connect app icon">
+</p>
+
 # smart-connect-mac
 
 **Use Motorola's Smart Connect with your Mac.**
