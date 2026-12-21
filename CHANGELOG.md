@@ -8,7 +8,50 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-21
+
 ### Added
+
+- **Mac→phone file sending (fex server, Finder Share extension, menu-bar Send button)**:
+  `smartconnect_fex::server` serves a Store-only streaming zip on `/download` and direct files on
+  `/downloadFile` (both with `Range` support) alongside `/websocket` (`versionNegotiation`,
+  `sendRequest`, `status` acks) over an ephemeral fingerprint-pinned TLS certificate. The daemon
+  adds `{"cmd":"send_files","paths":[…]}` (service 2 `FileExSendData` offer with inner `cmd: 1`,
+  256 MiB / 2,048 file caps, `files_sent` / `file_send_failed` local `-1` events). The macOS app
+  adds a **Send** button in the menu-bar quick actions row (opens a multi-file/folder picker),
+  handles `smartconnect://send?path=…` URLs, and bundles a sandboxed **Smart Connect** Finder
+  Share extension (`Contents/PlugIns/SmartConnectShare.appex`). ✅ live-verified on a phone: the
+  phone connects to `/websocket`, pulls the zip from `/download` and reports `Complete` (the
+  receiver ignores offers whose inner `cmd` is `2`; `cmd: 1` is required).
+
+- **Phone→Mac file sharing over fex (service 2)**: the daemon accepts the phone's `FileExSendData`
+  offers, pulls them in the background with the new `smartconnect_fex::client::pull_files` (zip
+  `/download`, falling back to direct `/downloadFile` mode), and saves regular files into a
+  configurable receive folder (default `~/Downloads/Smart Connect`, set with `--receive-dir`,
+  `SMARTCONNECT_RECEIVE_DIR`, `{"cmd":"set_receive_dir","path":…}` or the macOS Settings page;
+  persisted in `<state dir>/receive-dir`). Names are sanitised with no traversal or overwrites
+  (collisions get a ` (n)` suffix), files are written atomically and capped at 256 MiB / 2,048
+  files per offer (512 MiB uncompressed / 5,000 files when saving). Each transfer updates the
+  status (`receiveDir`, memory-only `recentFiles`) and emits a service `-1` `files_received` or
+  `file_receive_failed` local event; filenames, paths and tokens stay out of the daemon log. 🟡
+  built and tested, live phone transfer still to verify.
+- **Clipboard image and file clips from the phone**: a valid non-text service 9 clip now gets a
+  `PULL` (text clips and msgIds 13–17 are still never pulled), its service 2 fex offer is pulled
+  and the bytes are handled like a clipboard clip — a single image is cached under
+  `<cache dir>/clipboard/` and put on the pasteboard (original type + TIFF on macOS via the new
+  `smartconnect-mac-helper pasteboard-copy-image`; `wl-copy` on Linux), while one or more files are
+  saved into the receive folder and put on the pasteboard as `file://` URLs
+  (`pasteboard-copy-files` on macOS; `wl-copy --type text/uri-list` on Linux). A failed pull emits
+  `file_receive_failed`. Scripts can change the receiver folder with `set_receive_dir`. 🟡 built
+  and unit-tested, live phone clipboard check pending.
+- macOS app: **Files from phone** — Settings gains a *Files from phone* section with the receive
+  folder, **Change…** folder picker, **Show folder in Finder** and the recent received files
+  (name, kind, size, **Show in Finder**). Received transfers raise a floating **Files** banner with
+  **Show in Finder** (clicking the banner reveals the files; failures show an error banner); a
+  dedicated `ReceivedFilesBridge` watches service `-1` events so banners do not depend on the
+  stream host. The existing notification banners and their delivery setting are unchanged.
+- Privacy: the opt-in session log now also redacts service 2 fex adverts (fingerprint, token,
+  `filePath`, `text`) and the storage root and file names/paths of service 9 clipboard file lists.
 
 - macOS app: **the official Smart Connect (Windows / Microsoft Store) app icon** — `AppIcon.icns`
   and every `AppIcon.iconset` size are regenerated from `macapp/AppIconSource.png`, masked into
@@ -27,15 +70,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
   keeps the notification banner and its alert sound, *Banner only* shows the banner quietly, and *Off*
   raises no banner and no sound at all — the notification still appears in SmartConnect's own
   Notifications page (its reply/action buttons stay usable). The foreground `willPresent` path plays
-  no sound unless the mode asks for it, and the update-available notice follows the same sound
-  choice. Calls keep their floating card in every mode. Stored as `notificationDelivery` in
-  defaults; read fresh per notification, so a change applies to the next one.
+  no sound unless the mode asks for it. Calls keep their floating card in every mode. Stored as
+  `notificationDelivery` in defaults; read fresh per notification, so a change applies to the next
+  one. The update prompt is a modal window, not a notification.
 - macOS app: **theme setting — System (default), Light or Dark**. Settings ✓ *Appearance* has a
   **Theme** picker; System follows the Mac's Light/Dark mode, while Light and Dark force the app's
   own appearance across the main window, the menu-bar panel and sheets. The choice applies
   immediately and is remembered across launches (`appearance` in defaults).
-- macOS app: **update checks against the project's GitHub releases** — Settings ✓ *Updates* shows the copy you run, the latest release from GitHub's `releases/latest` (so drafts and pre-releases never count) and a **Check for Updates** button reporting "up to date" (with when it was checked), a newer tag (name, publication date, *View release* opens the release page in the browser) or why the check failed (offline, rate-limited, no release published yet). A silent launch check runs a few seconds after start and posts a one-time *"SmartConnect vX is available"* notification for a tag not announced before (remembered in defaults, so the same version never nags twice); its click opens the release page rather than anything on the phone. Version comparison is numeric per dot-part with missing parts 0 (`0.10.0` > `0.9.0`, `v0.1.0-beta` equals `0.1.0`).
-- macOS app: **Download and Install** — the same Updates page updates in place. The release's disk image (first `.dmg` asset, byte count checked against what the release advertises) is downloaded with progress and a **Cancel**, then handed to `update.sh` in the state folder: it waits for the running copy to exit, mounts the image read-only, `ditto`s the new bundle beside the old one, swaps it, strips the download's quarantine and starts the new version, then logs `installed <ver>` to `update.log`. Where the folder the app lives in isn't writable by this user, the identical script runs through one administrator prompt (its uid argument puts the new copy back in the login session, not as root). Failures the window can no longer show are pushed as a notification, and the relaunch button is kept for a release without an image (`View release`). Settings and pairing state live in the state folder and survive; `--self-test-update` builds a disk image of the copy running and offers it, so the whole path can be exercised without publishing a release.
+- macOS app: **update checks against the project's GitHub releases** — Settings ✓ *Updates* shows the copy you run, the latest release from GitHub's `releases/latest` (so drafts and pre-releases never count) and a **Check for Updates** button reporting "up to date" (with when it was checked), a newer tag (name, publication date, *View release* opens the release page in the browser) or why the check failed (offline, rate-limited, no release published yet). Checks are fresh (ephemeral `URLSession` with no `URLCache` and `Cache-Control: no-cache`). A silent launch check, a manual check that finds a newer tag, or `--self-test-update` opens a real app-modal **update prompt** (`UpdatePromptController`, works even with no main window) with the release title, version detail, notes, asset size, **Download and Install**, **View Release** and **Later**; closing dismisses it, and the modal shows download progress with **Cancel**, install progress, and failures with **Try Again**. Version comparison is numeric per dot-part with missing parts 0 (`0.10.0` > `0.9.0`, `v0.1.0-beta` equals `0.1.0`).
+- macOS app: **Download and Install** — both the modal prompt and the Updates page update in place. The release's disk image (first `.dmg` asset, byte count checked against what the release advertises) is downloaded with progress and a **Cancel**, then handed to `update.sh` in the state folder: it waits for the running copy to exit, mounts the image read-only, `ditto`s the new bundle beside the old one, swaps it, strips the download's quarantine and starts the new version, then logs `installed <ver>` to `update.log`. Where the folder the app lives in isn't writable by this user, the identical script runs through one administrator prompt (its uid argument puts the new copy back in the login session, not as root). Failures the window can no longer show are pushed as a notification, and the relaunch button is kept for a release without an image (`View release`). Settings and pairing state live in the state folder and survive; `--self-test-update` builds a disk image of the copy running and offers it, so the whole path can be exercised without publishing a release.
 - macOS app: the **Streams app grid gets the phone-picker's sections** — Games, TV apps and Apps.
   The svc 17 app list carries no category (only `pkg, name, userId, cmp, iconName`), so apps are
   matched client-side: common game studios and game words (puzzle/quiz/brain/sudoku…) land in
@@ -165,6 +208,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ### Fixed
 
+- macOS app: **menu-bar quick action icons no longer look disabled** — the panel's DND / Mirror /
+  Desktop / Send / SMS / Alerts buttons drew every enabled icon in secondary grey over a 4 % tint.
+  Enabled icons and labels now use primary ink with a stronger circle tint and border, while
+  genuinely disabled actions stay dimmed.
 - macOS app: **phone notification banners no longer vanish straight away** — the phone sends a
   remove event (svc 5/37) only ~130–250 ms after posting some notifications as part of its sync
   cleanup, which closed the new floating banner before it could be read. A banner that has just
@@ -276,7 +323,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 - Reconnect triggers: the daemon retries at once when the phone answers on Wi-Fi again (a TCP probe every 30 s, no Bluetooth), after a resume from suspend, when the PC gains a LAN address, and when the PC's Bluetooth is switched on. While the phone is on the LAN the retry interval stays at a minute. Clearer messages when a backgrounded phone can't be reached (`Bluetooth is off`, `--no-ble-wake`).
 - `smartconnectd --no-ble-wake`: never use Bluetooth LE to wake the phone (the wake never changes the adapter's power either way).
 - App icons from the phone: on every connection `smartconnectd` now downloads the icons the phone offers with its app list (service 17) over the phone's "fex" file-transfer server and writes them to `~/.cache/smartconnect-linux/app-icons/`, named as the phone's `iconName` (atomic writes; unchanged icons are not rewritten). Completing the download also makes the phone send its recent-apps list. Turn it off with `SMARTCONNECT_APP_ICONS=0`.
-- `smartconnect-fex`, a new helper: `fetch-app-icons [--out DIR]` asks the phone for its app list and downloads the icons now; `pull --host --port --fingerprint` pulls any fex offer. The reusable client (`fex/`) is what clipboard images will use.
+- `smartconnect-fex`, a new helper: `fetch-app-icons [--out DIR]` asks the phone for its app list and downloads the icons now; `pull --host --port --fingerprint` pulls any fex offer. The reusable client (`fex/`) is also used by service 2 file receive and clipboard clips.
 - Control socket: `status` now includes `phoneAddress`, the connected phone's IP address.
 - GTK app: real phone app icons on the *Apps* page, Recent chips, running streams and notification rows, read from `~/.cache/smartconnect-linux/app-icons/` (the phone's `iconName`, then `<pkg>.png`). `smartconnect-mirror` now saves the icon the phone sends with a stream invite or focus change (svc 15 `cmd 2` / `cmd 13`) there, and `--list-apps --json` keeps each app's `iconName`/`userId`. Without a cached icon the app uses a desktop icon only on an exact match, else the app's initials — no more generic placeholder glyph or wrong look-alike icons. New icons appear without a restart.
 - GTK app: the Phone page and device menu remember the last connected phone (name, model, wallpaper, last-known battery/signal, when it was last connected) in `~/.local/state/smartconnect-linux/last-device.json`, and show it while the phone is away, while the service is stopped, and after an app restart. Disconnected: a **Connect** button with a *Connecting…* spinner and a clear failure toast with the daemon's reason; no phone paired: **Pair a phone**; service not running: a *Smart Connect service isn't running* page with the last phone and **Start service** (also in the device menu).
@@ -289,7 +336,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 - Protocol docs: [docs/protocol/file-exchange.md](docs/protocol/file-exchange.md) covers fex file transfer (service 2), File Station NFSv3 (service 168) and Share Hub (service 30); the clipboard protocol page adds the image/file clip control plane.
 - Browse the phone's files: `smartconnect-files mount --mountpoint DIR` presents the phone's storage as a read-only FUSE filesystem, using the phone's own File Station protocol (NFSv3 over fingerprint-pinned mutual TLS, no root/adb). It handshakes with the phone through the daemon. Verified on a device. Needs `fuse3`.
 - Share a PC folder to the phone: `smartconnect-files serve [--sharedir DIR]` exports a local folder (default `~/PhoneShare`) **read-only** as an NFSv3 server over the same fingerprint-pinned mutual TLS, so the connected phone can mount and browse it (the mirror of the mount above). It answers the phone's `cmd=1001` File Station handshake over the daemon control socket, forcing SSL transport (`dt2type:2`). The full server + mutual-TLS + NFS path is covered by loopback tests; **live-phone validation is pending** (see [file-exchange.md](docs/protocol/file-exchange.md)).
-- Clipboard: the daemon now recognises an incoming image/file clip from the phone (and logs it) instead of treating it as unknown; the bytes are not fetched yet (the fex client is not wired to clipboard clips), and it never mistakenly PULLs.
+- Clipboard: the daemon recognises an incoming image/file clip from the phone instead of treating it as unknown; PULL and the fex bytes are covered by the clipboard and phone→Mac file-sharing entries above, and text clips are never mistakenly PULLed.
 - `smartconnectd` daemon: the unmodified Motorola Smart Connect app sees this Linux PC as a Windows PC.
 - QR pairing (`smartconnectd pair`, the GTK app's pairing dialog, the Noctalia QR button), including the key exchange that lists the PC in the phone's device list.
 - Reconnect without a QR over Wi-Fi (mDNS via avahi): the phone's Connect button, and the daemon dialing the phone back.
@@ -335,7 +382,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 - Opt-in `--audio`: the PC's sound plays on the phone display, muted from the phone's audio switch (not verified on a device).
 - Webcam tile and the `smartconnect-webcam` helper: the phone camera as a Linux webcam through v4l2loopback or a PipeWire camera node (verified with a phone, including the front/back camera switch).
 - One Cargo workspace for all eight programs, `packaging/install.sh` (installs everything, including the systemd user unit, the GTK app's launcher and icon and the Noctalia plugin; checks the build libraries with pkg-config first) and `packaging/uninstall.sh`, plus an Arch `PKGBUILD` for a local checkout (it turns off makepkg's `lto` option, which breaks the link).
-- Documentation: README with feature matrix, *Notification actions* and *Known issues* (one phone at a time, no file/image clipboard yet), `docs/` (installation, usage, troubleshooting, architecture, control socket API, development, security), `docs/protocol/`, and a [TODO.md](TODO.md) backlog.
+- Documentation: README with feature matrix, *Notification actions* and *Known issues* (one phone at a time), `docs/` (installation, usage, troubleshooting, architecture, control socket API, development, security), `docs/protocol/`, and a [TODO.md](TODO.md) backlog.
 
 ### Security
 

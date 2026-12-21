@@ -4,6 +4,8 @@
 //
 //   pasteboard-watch           watch NSPasteboard, print {"text":...,"concealed":bool} per change
 //   pasteboard-copy            read stdin and put it on NSPasteboard
+//   pasteboard-copy-image PATH put an image file on NSPasteboard (raw image type + TIFF)
+//   pasteboard-copy-files      read a JSON array of paths from stdin and put their file URLs on NSPasteboard
 //   lock-screen                lock the session (SACLockScreenImmediate, AppleScript fallback)
 //   session-locked             print 1 while the screen is locked, else 0
 //   session-locked-wait        stream 1/0 lines on lock and unlock (distributed notifications)
@@ -20,6 +22,7 @@ import CoreBluetooth
 import CoreGraphics
 import CryptoKit
 import Foundation
+import UniformTypeIdentifiers
 
 // MARK: - JSON output
 
@@ -65,6 +68,43 @@ func pasteboardCopy() -> Never {
     let pb = NSPasteboard.general
     pb.clearContents()
     pb.setString(text, forType: .string)
+    exit(0)
+}
+
+func pasteboardCopyImage(path: String) -> Never {
+    let url = URL(fileURLWithPath: path)
+    guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+        fail("cannot read image at \(path)")
+    }
+    let ext = url.pathExtension.lowercased()
+    let type: NSPasteboard.PasteboardType
+    if let ut = UTType(filenameExtension: ext) {
+        type = NSPasteboard.PasteboardType(ut.identifier)
+    } else {
+        type = .png
+    }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    pb.setData(data, forType: type)
+    // Offer TIFF as well: many AppKit apps paste images from public.tiff while browsers and
+    // Electron apps prefer the original PNG/JPEG bytes.
+    if let image = NSImage(data: data), let tiff = image.tiffRepresentation {
+        pb.setData(tiff, forType: .tiff)
+    }
+    exit(0)
+}
+
+func pasteboardCopyFiles() -> Never {
+    let data = FileHandle.standardInput.readDataToEndOfFile()
+    guard let list = try? JSONSerialization.jsonObject(with: data) as? [String], !list.isEmpty else {
+        fail("stdin is not a non-empty JSON string array")
+    }
+    let items: [NSPasteboardWriting] = list.map { NSURL(fileURLWithPath: $0) }
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    guard pb.writeObjects(items) else {
+        fail("writing file URLs to the pasteboard failed")
+    }
     exit(0)
 }
 
@@ -347,7 +387,7 @@ func bleWatchPower() -> Never {
 
 let args = Array(CommandLine.arguments.dropFirst())
 guard let command = args.first else {
-    fail("usage: smartconnect-mac-helper <pasteboard-watch|pasteboard-copy|lock-screen|session-locked|session-locked-wait|ble-advertise|ble-wake|ble-watch-power>")
+    fail("usage: smartconnect-mac-helper <pasteboard-watch|pasteboard-copy|pasteboard-copy-image|pasteboard-copy-files|lock-screen|session-locked|session-locked-wait|ble-advertise|ble-wake|ble-watch-power>")
 }
 
 func option(_ name: String) -> String? {
@@ -358,6 +398,10 @@ func option(_ name: String) -> String? {
 switch command {
 case "pasteboard-watch": pasteboardWatch()
 case "pasteboard-copy": pasteboardCopy()
+case "pasteboard-copy-image":
+    guard args.count >= 2 else { fail("pasteboard-copy-image needs a path") }
+    pasteboardCopyImage(path: args[1])
+case "pasteboard-copy-files": pasteboardCopyFiles()
 case "lock-screen": lockScreen()
 case "session-locked": sessionLocked()
 case "session-locked-wait": sessionLockedWait()

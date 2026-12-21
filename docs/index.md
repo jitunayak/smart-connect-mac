@@ -9,8 +9,8 @@ pages go into detail.
 | Page | What it covers |
 |---|---|
 | [Installation](installation.md) | Dependencies (Arch package names, plus Debian and Fedora hints), `packaging/install.sh`, building by hand, the Arch package, how the programs find each other (`SMARTCONNECT_*_BIN`), the systemd user service, firewall rules, the Noctalia plugin and the GTK app. |
-| [Usage](usage.md) | Pairing, connecting and disconnecting (from the phone, the desktop and the CLI), each feature with its verification status (including browsing the phone's files and sharing a PC folder), and the command-line reference for every binary. |
-| [Troubleshooting](troubleshooting.md) | Symptom-by-symptom fixes: pairing, missing tiles, the phone not found over Bluetooth, silent mirroring timeouts, phone files (`~/Phone`) and sharing a folder, phone-side debug logs, and where every log file lives. |
+| [Usage](usage.md) | Pairing, connecting and disconnecting (from the phone, the desktop and the CLI), each feature with its verification status (including browsing the phone's files, receiving files and clipboard images/files from the phone, and sharing a PC folder), and the command-line reference for every binary. |
+| [Troubleshooting](troubleshooting.md) | Symptom-by-symptom fixes: pairing, missing tiles, the phone not found over Bluetooth, silent mirroring timeouts, clipboard, files from the phone, phone files (`~/Phone`) and sharing a folder, phone-side debug logs, and where every log file lives. |
 | [Security](security.md) | What is exposed on the LAN and locally, how pairing and encryption work, where keys and state are stored (with permissions), what gets logged and redacted, and known gaps. |
 
 ## For developers

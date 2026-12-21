@@ -282,7 +282,10 @@ mod tests {
     }
 
     #[test]
-    fn default_dir_follows_xdg_layout() {
+    fn default_dir_follows_platform_layout() {
+        #[cfg(target_os = "macos")]
+        assert!(default_cache_dir().ends_with("Library/Caches/SmartConnect/app-icons"));
+        #[cfg(not(target_os = "macos"))]
         assert!(default_cache_dir().ends_with("smartconnect-linux/app-icons"));
     }
 }

@@ -57,6 +57,10 @@ struct Args {
     /// out; the Mobile desktop tile may also trigger a screen-capture consent prompt.
     #[arg(long)]
     all_tiles: bool,
+    /// Folder where files sent from the phone are saved (default `~/Downloads/Smart Connect`).
+    /// Also settable with `SMARTCONNECT_RECEIVE_DIR` or the desktop app's Settings page.
+    #[arg(long)]
+    receive_dir: Option<PathBuf>,
     /// Record every control-channel frame under `<state dir>/sessions/` for protocol debugging
     /// (keys, tokens, passwords, clipboard, SMS and notification contents are redacted). Off by default.
     #[arg(long)]
@@ -162,6 +166,11 @@ async fn main() -> Result<()> {
         ble_address,
     ));
     daemon.set_ble_wake(!args.no_ble_wake);
+    if let Some(dir) = args.receive_dir.or_else(|| std::env::var_os("SMARTCONNECT_RECEIVE_DIR").map(PathBuf::from)) {
+        if let Err(e) = daemon.set_receive_dir(dir) {
+            tracing::warn!("receive folder: {e:#}");
+        }
+    }
     tokio::spawn(daemon.clone().invite_loop());
     // Reconnect promptly after a resume, a network change, or Bluetooth being switched on.
     tokio::spawn(smartconnect::reconnect::watch_system(daemon.clone(), refresh_ips));

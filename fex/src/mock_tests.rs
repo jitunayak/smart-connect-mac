@@ -30,6 +30,12 @@ struct Mock {
     events: Arc<Mutex<Vec<String>>>,
 }
 
+#[derive(Clone)]
+enum MockBody {
+    Zip(Vec<u8>),
+    Direct(Vec<Vec<u8>>),
+}
+
 async fn start_mock(archive: Vec<u8>, files_json: String) -> Mock {
     let total = archive.len();
     start_mock_announcing(archive, files_json, total).await
@@ -37,6 +43,14 @@ async fn start_mock(archive: Vec<u8>, files_json: String) -> Mock {
 
 /// Like [`start_mock`], but `sendRequest` announces `total` bytes.
 async fn start_mock_announcing(archive: Vec<u8>, files_json: String, total: usize) -> Mock {
+    start_mock_with(MockBody::Zip(archive), files_json, total).await
+}
+
+async fn start_mock_direct(files: Vec<Vec<u8>>, files_json: String, total: usize) -> Mock {
+    start_mock_with(MockBody::Direct(files), files_json, total).await
+}
+
+async fn start_mock_with(mode: MockBody, files_json: String, total: usize) -> Mock {
     let key = rcgen::KeyPair::generate().unwrap();
     let cert = rcgen::CertificateParams::new(vec!["Lenovo".to_owned()]).unwrap().self_signed(&key).unwrap();
     let der: CertificateDer<'static> = cert.der().clone();
@@ -55,7 +69,8 @@ async fn start_mock_announcing(archive: Vec<u8>, files_json: String, total: usiz
     tokio::spawn(async move {
         loop {
             let (tcp, _) = listener.accept().await.unwrap();
-            let (acceptor, ev, archive, files_json) = (acceptor.clone(), ev.clone(), archive.clone(), files_json.clone());
+            let (acceptor, ev, mode, files_json) =
+                (acceptor.clone(), ev.clone(), mode.clone(), files_json.clone());
             tokio::spawn(async move {
                 let Ok(mut s) = acceptor.accept(tcp).await else { return };
                 let mut head = Vec::new();
@@ -97,10 +112,28 @@ async fn start_mock_announcing(archive: Vec<u8>, files_json: String, total: usiz
                     }
                 } else {
                     ev.lock().unwrap().push(format!("http {target}"));
-                    let body = if target.starts_with(&format!("/download?taskId={TASK}")) {
-                        archive
-                    } else {
-                        b"download -> taskId x does not exist!".to_vec()
+                    let body = match &mode {
+                        MockBody::Zip(archive) => {
+                            if target.starts_with(&format!("/download?taskId={TASK}")) {
+                                archive.clone()
+                            } else {
+                                b"download -> taskId x does not exist!".to_vec()
+                            }
+                        }
+                        MockBody::Direct(files) => {
+                            let index = target
+                                .split('&')
+                                .find_map(|p| p.strip_prefix("index="))
+                                .and_then(|v| v.parse::<usize>().ok());
+                            match index {
+                                Some(i) if target.starts_with(&format!("/downloadFile?taskId={TASK}&token="))
+                                    && files.get(i).is_some() =>
+                                {
+                                    files[i].clone()
+                                }
+                                _ => b"download -> taskId x does not exist!".to_vec(),
+                            }
+                        }
                     };
                     let ctype = if body.starts_with(b"PK") { "application/zip" } else { "text/plain; charset=utf-8" };
                     let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n", body.len());
@@ -186,4 +219,61 @@ async fn fetches_icons_into_the_cache_layout() {
     assert_eq!(std::fs::read(dir.join("10_c.d_c.d.Main.png")).unwrap(), c);
     assert!(!dir.parent().unwrap().join("escape.png").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn falls_back_to_download_file_for_direct_offers() {
+    let files = vec![b"first-file".to_vec(), b"second".to_vec()];
+    let json = r#"[{"name":"a.jpg","mimeType":"image/jpeg","size":10,"dir":false,"index":0},{"name":"b.txt","mimeType":"text/plain","size":6,"dir":false,"index":1}]"#;
+    let mock = start_mock_direct(files.clone(), json.into(), 16).await;
+    let offer = Offer { host: mock.addr.ip(), port: mock.addr.port(), fingerprint: mock.fingerprint.clone(), token: TOKEN.into() };
+    let pulled = client::pull_files(&offer, client::DEFAULT_MAX_BYTES).await.unwrap();
+    assert!(pulled.archive.is_none());
+    assert_eq!(
+        pulled.files,
+        vec![
+            client::PulledFile { name: "a.jpg".into(), data: files[0].clone() },
+            client::PulledFile { name: "b.txt".into(), data: files[1].clone() },
+        ]
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let events = mock.events.lock().unwrap().clone();
+    assert_eq!(
+        events,
+        [
+            r#"ws ack:Server1001:versionNegotiation?{"version":1}"#.to_owned(),
+            "ws ack:Server1002:sendRequest?{}".to_owned(),
+            format!("http /download?taskId={TASK}&token=tok%2Ben%2Fplaceholder%3D"),
+            format!("http /downloadFile?taskId={TASK}&token=tok%2Ben%2Fplaceholder%3D&index=0"),
+            format!("http /downloadFile?taskId={TASK}&token=tok%2Ben%2Fplaceholder%3D&index=1"),
+            format!(r#"ws action:Client1001:status?{{"taskId":"{TASK}","type":1,"reason":""}}"#),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn direct_offer_respects_the_size_cap() {
+    let files = vec![b"0123456789".to_vec()];
+    let json = r#"[{"name":"a.bin","mimeType":"application/octet-stream","size":10,"dir":false,"index":0}]"#;
+    let mock = start_mock_direct(files, json.into(), 0).await;
+    let offer = Offer { host: mock.addr.ip(), port: mock.addr.port(), fingerprint: mock.fingerprint.clone(), token: String::new() };
+    let err = client::pull_files(&offer, 4).await.unwrap_err();
+    assert!(format!("{err:#}").contains("limit"), "{err:#}");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let events = mock.events.lock().unwrap().clone();
+    assert!(events.iter().all(|e| !e.contains("/downloadFile")), "{events:?}");
+    assert!(events.iter().any(|e| e.contains(r#""type":2"#)), "{events:?}");
+}
+
+#[tokio::test]
+async fn zip_only_pull_does_not_fall_back_to_direct_mode() {
+    let files = vec![b"first-file".to_vec()];
+    let json = r#"[{"name":"a.jpg","mimeType":"image/jpeg","size":10,"dir":false,"index":0}]"#;
+    let mock = start_mock_direct(files, json.into(), 10).await;
+    let offer = Offer { host: mock.addr.ip(), port: mock.addr.port(), fingerprint: mock.fingerprint.clone(), token: String::new() };
+    let err = client::pull(&offer, client::DEFAULT_MAX_BYTES).await.unwrap_err();
+    assert!(format!("{err:#}").contains("did not return a zip"), "{err:#}");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let events = mock.events.lock().unwrap().clone();
+    assert!(events.iter().all(|e| !e.contains("/downloadFile")), "{events:?}");
 }

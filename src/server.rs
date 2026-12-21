@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -68,6 +68,11 @@ pub struct Daemon {
     /// The PC's Bluetooth MAC to advertise in the QR's `bleAddress` (None if BLE is off).
     pub ble_address: Option<String>,
     pub clipboard: Arc<LocalClipboard>,
+    receive_dir: Mutex<PathBuf>,
+    receive_dir_config: PathBuf,
+    /// Do Not Disturb: phone notifications are stopped at the phone (svc 25 `cmd 6`).
+    dnd: AtomicBool,
+    dnd_config: PathBuf,
     active_sessions: AtomicUsize,
     /// Last seen `/readyfor/mdns` endpoint per paired phone (from its mDNS advert).
     phone_mdns: Mutex<HashMap<String, SocketAddr>>,
@@ -116,7 +121,17 @@ impl Daemon {
         let endpoints_path = session_dir.with_file_name("phone-endpoints.json");
         let endpoints: HashMap<String, SocketAddr> =
             std::fs::read(&endpoints_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let receive_dir_config = session_dir.with_file_name("receive-dir");
+        let receive_dir = std::fs::read_to_string(&receive_dir_config)
+            .ok()
+            .map(|s| PathBuf::from(s.trim()))
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(crate::platform::default_receive_dir);
+        let dnd_config = session_dir.with_file_name("dnd");
+        let dnd = std::fs::read_to_string(&dnd_config).is_ok_and(|s| matches!(s.trim(), "1" | "true"));
         let status = StatusHub::new(!pairing.is_empty(), Some(qr.svg_path.display().to_string()), None);
+        status.set_receive_dir(&receive_dir);
+        status.set_dnd(dnd);
         let phone_ip = endpoints.values().next().map(SocketAddr::ip);
         Self {
             identity,
@@ -129,6 +144,10 @@ impl Daemon {
             session_dir,
             ble_address,
             clipboard: LocalClipboard::new(),
+            receive_dir: Mutex::new(receive_dir),
+            receive_dir_config,
+            dnd: AtomicBool::new(dnd),
+            dnd_config,
             active_sessions: AtomicUsize::new(0),
             phone_mdns: Mutex::new(endpoints),
             endpoints_path,
@@ -276,6 +295,51 @@ impl Daemon {
     /// The paired phone's last known LAN address.
     pub fn phone_ip(&self) -> Option<IpAddr> {
         *self.phone_ip.lock().unwrap()
+    }
+
+    /// The folder files sent from the phone are saved into.
+    pub fn receive_dir(&self) -> PathBuf {
+        self.receive_dir.lock().unwrap().clone()
+    }
+
+    /// Changes the receive folder, creating it if needed, saves the choice under the state dir and
+    /// publishes it in the status snapshot.
+    pub fn set_receive_dir(&self, path: PathBuf) -> Result<PathBuf> {
+        if !path.is_absolute() {
+            bail!("receive folder must be an absolute path");
+        }
+        std::fs::create_dir_all(&path).with_context(|| format!("creating {}", path.display()))?;
+        if !path.is_dir() {
+            bail!("{} is not a folder", path.display());
+        }
+        *self.receive_dir.lock().unwrap() = path.clone();
+        if let Err(e) = std::fs::write(&self.receive_dir_config, path.display().to_string()) {
+            warn!("saving the receive folder setting failed: {e}");
+        }
+        self.status.set_receive_dir(&path);
+        info!("receive folder updated");
+        Ok(path)
+    }
+
+    /// Whether Do Not Disturb is on.
+    pub fn dnd(&self) -> bool {
+        self.dnd.load(Ordering::SeqCst)
+    }
+
+    /// Turns Do Not Disturb on or off: persists it, publishes it in the status and tells a
+    /// connected phone (svc 25 `cmd 6`). Also applies while disconnected; the state is sent on the
+    /// next session.
+    pub fn set_dnd(&self, on: bool) -> bool {
+        self.dnd.store(on, Ordering::SeqCst);
+        if let Err(e) = std::fs::write(&self.dnd_config, if on { "1\n" } else { "0\n" }) {
+            warn!("saving the DND setting failed: {e}");
+        }
+        self.status.set_dnd(on);
+        if self.is_connected() {
+            let _ = self.to_phone.send((proto::SERVICE_DEVICE_STATUS, proto::dnd_state_msg(on)));
+        }
+        info!(dnd = on, "do not disturb updated");
+        on
     }
 
     /// Records where the phone was last seen. A remembered `/readyfor/mdns` endpoint on another
@@ -493,6 +557,11 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
     let out = serde_json::to_string(&WsMsg::outgoing(&id.device_id, proto::SERVICE_DEVICE_STATUS, status))?;
     tx.send(Message::text(out.clone())).await?;
     log.record("out", &out);
+    // Restore this PC's DND state on the phone; the setting persists there between sessions.
+    let dnd = proto::dnd_state_msg(daemon.dnd());
+    let out = serde_json::to_string(&WsMsg::outgoing(&id.device_id, proto::SERVICE_DEVICE_STATUS, dnd))?;
+    tx.send(Message::text(out.clone())).await?;
+    log.record("out", &out);
 
     daemon.active_sessions.fetch_add(1, Ordering::SeqCst);
     let name = hello.device_name.map(str::to_owned);
@@ -526,7 +595,7 @@ async fn session_loop<S, R>(
     rx: &mut R,
     log: &mut SessionLog,
     peer: SocketAddr,
-    daemon: &Daemon,
+    daemon: &Arc<Daemon>,
     phone_id: &str,
 ) -> Result<()>
 where
@@ -559,10 +628,26 @@ where
                             daemon.phone_said_bye.store(true, Ordering::SeqCst);
                         }
                         if let Some(d) = msg.data.as_ref() {
+                            // DND stops notifications at the phone, but also drop any that arrive
+                            // in a race (and removals still clean up banners already on screen).
+                            if daemon.dnd()
+                                && matches!(msg.service_id, notifications::SERVICE_NOTIFY | notifications::SERVICE_NOTIFY_WIDGET)
+                                && d.get("event").and_then(Value::as_i64) != Some(2)
+                            {
+                                continue;
+                            }
                             let _ = daemon.from_phone.send((msg.service_id, d.clone()));
                             daemon.status.apply(msg.service_id, d);
                             if msg.service_id == crate::app_icons::SERVICE_APP_LIST {
                                 crate::app_icons::on_app_list(peer.ip().to_canonical(), d);
+                            }
+                            if msg.service_id == crate::file_transfer::SERVICE_FILE_EX {
+                                crate::file_transfer::on_service2(
+                                    daemon.clone(),
+                                    peer.ip().to_canonical(),
+                                    d,
+                                    &mut clip,
+                                );
                             }
                             if matches!(msg.service_id, notifications::SERVICE_NOTIFY | notifications::SERVICE_NOTIFY_WIDGET) {
                                 if let Some(n) = daemon.notifier.get() {
@@ -831,6 +916,7 @@ fn redact(frame: &mut Value) {
     let src = frame.get("srcServiceId").and_then(Value::as_i64);
     let Some(data) = frame.get_mut("data").and_then(Value::as_object_mut) else { return };
     let sms = |s: Option<i64>| matches!(s, Some(100 | 204 | 205 | 206));
+    let file_ex = |s: Option<i64>| s == Some(crate::file_transfer::SERVICE_FILE_EX);
     match svc {
         Some(notifications::SERVICE_NOTIFY | notifications::SERVICE_NOTIFY_WIDGET) => {
             data.remove("data");
@@ -842,7 +928,12 @@ fn redact(frame: &mut Value) {
             data.insert("redacted".into(), json!(true));
         }
         Some(crate::clipboard::SERVICE_CLIPBOARD) => {
-            redact_where(data, &|k| k == "text" || k == "name" || k == "path");
+            redact_where(data, &|k| matches!(k, "text" | "name" | "path" | "storage"));
+        }
+        _ if file_ex(svc) || file_ex(src) => {
+            redact_where(data, &|k| {
+                matches!(k, "fingerprint" | "text" | "filePath" | "path" | "name")
+            });
         }
         Some(25) => {
             if let Some(w) = data.get_mut("wallpaper") {
@@ -905,5 +996,27 @@ mod redact_tests {
         let mut sms = json!({ "serviceId": 100, "srcServiceId": 204, "data": { "cmd": 29, "data": [{ "body": "otp" }] } });
         redact(&mut sms);
         assert_eq!(sms["data"], json!({ "cmd": 29, "redacted": true }));
+
+        let mut files = json!({
+            "serviceId": 2,
+            "data": { "requestId": "5", "port": 50000, "fingerprint": "abcd", "token": "tok",
+                      "filePath": "/secret/a.txt", "text": "hello" }
+        });
+        redact(&mut files);
+        assert_eq!(files["data"]["fingerprint"], "<redacted 4 chars>");
+        assert_eq!(files["data"]["token"], "<redacted 3 chars>");
+        assert_eq!(files["data"]["filePath"], "<redacted 13 chars>");
+        assert_eq!(files["data"]["text"], "<redacted 5 chars>");
+        assert_eq!(files["data"]["port"], 50000);
+
+        let mut clip_files = json!({
+            "serviceId": 9,
+            "data": { "msgId": 3, "data": { "clipId": 4, "storage": "/storage/emulated/0",
+                       "filelist": [{ "name": "a.jpg", "path": "/storage/emulated/0/a.jpg", "size": 3 }] } }
+        });
+        redact(&mut clip_files);
+        assert_eq!(clip_files["data"]["data"]["storage"], "<redacted 19 chars>");
+        assert_eq!(clip_files["data"]["data"]["filelist"][0]["name"], "<redacted 5 chars>");
+        assert_eq!(clip_files["data"]["data"]["filelist"][0]["path"], "<redacted 25 chars>");
     }
 }

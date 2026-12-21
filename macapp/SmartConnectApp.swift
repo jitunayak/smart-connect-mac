@@ -870,6 +870,17 @@ enum MacAppCounterpart {
     }
 }
 
+/// One file received from the phone (phone→Mac file share or clipboard clip). Mirrors the
+/// daemon's status `recentFiles` entry (`ReceivedFile` in src/status.rs).
+struct ReceivedFile: Codable, Hashable, Identifiable {
+    var name: String
+    var path: String
+    var size: UInt64
+    var kind: String
+    var receivedAt: UInt64
+    var id: String { path + ":" + String(receivedAt) }
+}
+
 struct PhoneStatus: Codable, DefaultConstructible {
     var connected = false
     var paired = false
@@ -888,6 +899,10 @@ struct PhoneStatus: Codable, DefaultConstructible {
     var pcAddress: String?
     var phoneAddress: String?
     var notifications: [PhoneNotification] = []
+    var receiveDir: String?
+    var recentFiles: [ReceivedFile] = []
+    /// Do Not Disturb: the phone is asked to stop pushing notifications to this Mac.
+    var dnd = false
 
     init() {}
 }
@@ -1097,6 +1112,53 @@ final class DaemonClient: ObservableObject {
         }
     }
 
+    /// Changes the folder phone→Mac files are saved into. The daemon creates it if needed,
+    /// persists the choice under its state folder and broadcasts the updated status.
+    func setReceiveDir(_ path: String) async -> [String: Any] {
+        let obj: [String: Any] = ["cmd": "set_receive_dir", "path": path]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let line = String(data: data, encoding: .utf8) else {
+            return ["ok": false, "message": "could not encode the request"]
+        }
+        let reply = await request(line)
+        if reply["ok"] as? Bool == true, let dir = reply["receiveDir"] as? String, var st = status {
+            st.receiveDir = dir
+            status = st
+        }
+        return reply
+    }
+
+    /// Offers local files/folders to the connected phone over fex (service 2).
+    func sendFiles(paths: [String]) async -> [String: Any] {
+        let obj: [String: Any] = ["cmd": "send_files", "paths": paths]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let line = String(data: data, encoding: .utf8) else {
+            return ["ok": false, "message": "could not encode the request"]
+        }
+        return await request(line)
+    }
+
+    /// Turns Do Not Disturb on or off. The daemon persists it, publishes it in the status and
+    /// sends service 25 `cmd 6` to the phone (so the phone stops pushing notifications here).
+    func setDnd(_ on: Bool) async -> [String: Any] {
+        let obj: [String: Any] = ["cmd": "dnd", "on": on]
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let line = String(data: data, encoding: .utf8) else {
+            return ["ok": false, "message": "could not encode the request"]
+        }
+        let reply = await request(line)
+        if reply["ok"] as? Bool == true, let dnd = reply["dnd"] as? Bool {
+            if var st = status {
+                st.dnd = dnd
+                status = st
+            }
+            if dnd {
+                NotificationBannerController.shared.dismissPhoneNotifications()
+            }
+        }
+        return reply
+    }
+
     func reply(key: String, text: String) {
         Task {
             let obj: [String: Any] = ["cmd": "reply", "key": key, "text": text]
@@ -1178,6 +1240,9 @@ struct NotificationBannerItem: Equatable {
     let otp: String?
     let isCall: Bool
     var codeCopied: Bool = false
+    /// Files saved by a phone→Mac transfer: the banner offers "Show in Finder" and clicking it
+    /// reveals them. Empty for ordinary phone notifications.
+    var receivedPaths: [String] = []
 }
 
 /// The real Android source app icon (Gmail, Phone, Messages, WhatsApp, ...), clipped to the
@@ -1235,6 +1300,10 @@ struct NotificationSourceIcon: View {
             return ("message.fill", Color(red: 0.20, green: 0.78, blue: 0.35),
                     Color(red: 0.12, green: 0.56, blue: 0.24))
         }
+        if p == "files" || a == "files" {
+            return ("folder.fill", Color(red: 0.36, green: 0.68, blue: 1.0),
+                    Color(red: 0.12, green: 0.42, blue: 0.86))
+        }
         return ("bell.fill", Color(red: 0.28, green: 0.75, blue: 1.0),
                 Color(red: 0.04, green: 0.52, blue: 1.0))
     }
@@ -1245,6 +1314,7 @@ private struct NotificationBannerButton: Identifiable {
         case copyOTP
         case reply
         case open
+        case reveal
         case action(Int)
     }
     let id: String
@@ -1378,6 +1448,7 @@ private struct NotificationBannerView: View {
     let onHover: (Bool) -> Void
     let onDismiss: () -> Void
     let onOpen: () -> Void
+    let onReveal: () -> Void
     let onNamedAction: (Int) -> Void
     let onCopyOTP: () -> Void
     let onReplyStarted: () -> Void
@@ -1482,6 +1553,8 @@ private struct NotificationBannerView: View {
                                 onCopyOTP()
                             case .open:
                                 onOpen()
+                            case .reveal:
+                                onReveal()
                             case .action(let id):
                                 onNamedAction(id)
                             }
@@ -1510,6 +1583,10 @@ private struct NotificationBannerView: View {
 
     private var actions: [NotificationBannerButton] {
         var out: [NotificationBannerButton] = []
+        if !item.receivedPaths.isEmpty {
+            out.append(NotificationBannerButton(id: "reveal", title: "Show in Finder", kind: .reveal))
+            return out
+        }
         if let otp = item.otp, !otp.isEmpty {
             out.append(NotificationBannerButton(id: "copyotp", title: "Copy OTP", kind: .copyOTP))
         }
@@ -1653,6 +1730,13 @@ final class NotificationBannerController: NSObject {
         closeEntry(key: key)
     }
 
+    /// Closes banners for phone notifications (leaving local file-transfer banners alone) when
+    /// Do Not Disturb is switched on.
+    func dismissPhoneNotifications() {
+        let keys = entries.map(\.item.key).filter { !$0.hasPrefix("files-") }
+        for key in keys { closeEntry(key: key) }
+    }
+
     func hideAll() {
         let keys = entries.map { $0.item.key }
         for key in keys { closeEntry(key: key) }
@@ -1678,13 +1762,22 @@ final class NotificationBannerController: NSObject {
             onHover: { [weak self] hovering in self?.setHovered(hovering, key: item.key) },
             onDismiss: { [weak self] in self?.closeEntry(key: item.key) },
             onOpen: { [weak self] in
-                if item.key.hasPrefix("otp-copy:") {
+                if item.key.hasPrefix("otp-copy:") || item.key.hasPrefix("files-") {
+                    self?.closeEntry(key: item.key)
+                    return
+                }
+                if !item.receivedPaths.isEmpty {
+                    ReceivedFileReveal.show(paths: item.receivedPaths)
                     self?.closeEntry(key: item.key)
                     return
                 }
                 guard !item.isCall else { return }
                 DaemonClient.shared.openOnPhone(key: item.key, service: item.service,
                                                 app: item.app, pkg: item.pkg)
+                self?.closeEntry(key: item.key)
+            },
+            onReveal: { [weak self] in
+                ReceivedFileReveal.show(paths: item.receivedPaths)
                 self?.closeEntry(key: item.key)
             },
             onNamedAction: { [weak self] id in
@@ -1817,6 +1910,14 @@ final class NotificationBridge: NSObject {
                 UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
                 UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [key])
             }
+            return
+        }
+        // Do Not Disturb is enforced at the phone too, but drop anything that still arrives in the
+        // race, so no banner, sound, call card or list entry is raised on the Mac.
+        if DaemonClient.shared.status?.dnd == true {
+            NSLog("SmartConnect: notifications: dropping phone notification while DND is on")
+            NotificationBannerController.shared.remove(key: key)
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
             return
         }
         let app = frame.app ?? "Phone"
@@ -2085,6 +2186,273 @@ extension NotificationBridge: UNUserNotificationCenterDelegate {
     }
 }
 
+// MARK: - Received files (phone -> Mac)
+
+/// Reveals received files (or their folder) in Finder.
+enum ReceivedFileReveal {
+    static func show(paths: [String]) {
+        let urls = paths.map { URL(fileURLWithPath: $0) }
+        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        if !existing.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(existing)
+        } else if let first = urls.first {
+            let parent = first.deletingLastPathComponent()
+            if FileManager.default.fileExists(atPath: parent.path) {
+                NSWorkspace.shared.open(parent)
+            } else {
+                NSWorkspace.shared.activateFileViewerSelecting([first])
+            }
+        }
+    }
+
+    static func openFolder(_ path: String) {
+        let url = URL(fileURLWithPath: path, isDirectory: true)
+        if !FileManager.default.fileExists(atPath: path) {
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        NSWorkspace.shared.open(url)
+    }
+}
+
+/// Watches daemon-local events (service -1) for completed phone→Mac transfers and raises the
+/// custom floating banner with "Show in Finder". The file list itself arrives over the normal
+/// status subscription (`recentFiles`); this bridge only drives the transient banner. Event
+/// shapes: `{"event":"files_received","kind","count","names","paths","totalBytes","receiveDir"}`
+/// and `{"event":"file_receive_failed","message"}`.
+@MainActor
+final class ReceivedFilesBridge {
+    static let shared = ReceivedFilesBridge()
+    private var started = false
+
+    func start() {
+        guard !started else { return }
+        started = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in self?.listen() }
+    }
+
+    nonisolated private func listen() {
+        while true {
+            if let fd = UnixSocket.connect(path: Paths.controlSocket, timeout: 0) {
+                UnixSocket.writeLine("{\"cmd\":\"watch\",\"services\":[-1]}", to: fd)
+                while let line = UnixSocket.readLine(from: fd) {
+                    guard let d = line.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+                          let svc = obj["service"] as? Int, svc == -1,
+                          let body = obj["data"] as? [String: Any] else { continue }
+                    let event = body["event"] as? String ?? ""
+                    guard event == "files_received" || event == "file_receive_failed"
+                        || event == "files_sent" || event == "file_send_failed" else { continue }
+                    DispatchQueue.main.async { @MainActor in
+                        ReceivedFilesBridge.shared.present(event: event, body: body)
+                    }
+                }
+                close(fd)
+            }
+            Thread.sleep(forTimeInterval: 2)
+        }
+    }
+
+    @MainActor private func present(event: String, body: [String: Any]) {
+        if event == "file_receive_failed" {
+            let message = body["message"] as? String ?? "The transfer from the phone failed."
+            NSLog("SmartConnect: files: transfer failed")
+            let item = NotificationBannerItem(
+                key: "files-failed:\(UUID().uuidString)",
+                service: 2,
+                app: "Files",
+                pkg: "files",
+                title: "Couldn't receive files",
+                body: message,
+                iconPath: nil,
+                replyable: false,
+                actions: [],
+                otp: nil,
+                isCall: false
+            )
+            NotificationBannerController.shared.show(item, sound: false)
+            return
+        }
+        if event == "files_sent" {
+            let names = body["names"] as? [String] ?? []
+            let count = body["count"] as? Int ?? names.count
+            let summary = Self.summary(names: names, count: count)
+            NSLog("SmartConnect: files: sent count=\(count)")
+            let item = NotificationBannerItem(
+                key: "files-sent:\(UUID().uuidString)",
+                service: 2,
+                app: "Files",
+                pkg: "files",
+                title: count == 1 ? "File sent" : "\(count) files sent",
+                body: "\(summary) sent to your phone",
+                iconPath: nil,
+                replyable: false,
+                actions: [],
+                otp: nil,
+                isCall: false
+            )
+            NotificationBannerController.shared.show(item, sound: NotificationDelivery.soundEnabled)
+            return
+        }
+        if event == "file_send_failed" {
+            let message = body["message"] as? String ?? "The transfer to the phone failed."
+            NSLog("SmartConnect: files: send failed")
+            let item = NotificationBannerItem(
+                key: "files-send-failed:\(UUID().uuidString)",
+                service: 2,
+                app: "Files",
+                pkg: "files",
+                title: "Couldn't send files",
+                body: message,
+                iconPath: nil,
+                replyable: false,
+                actions: [],
+                otp: nil,
+                isCall: false
+            )
+            NotificationBannerController.shared.show(item, sound: false)
+            return
+        }
+        let kind = body["kind"] as? String ?? "files"
+        let names = body["names"] as? [String] ?? []
+        let paths = body["paths"] as? [String] ?? []
+        let count = body["count"] as? Int ?? paths.count
+        let receiveDir = body["receiveDir"] as? String ?? ""
+        let summary = Self.summary(names: names, count: count)
+        let title: String
+        let caption: String
+        switch kind {
+        case "clipboard_image":
+            title = "Image copied from phone"
+            caption = "\(summary) put on your clipboard"
+        case "clipboard_files":
+            title = count == 1 ? "File copied from phone" : "Files copied from phone"
+            caption = "\(summary) copied to your clipboard"
+        default:
+            title = count == 1 ? "File received" : "\(count) files received"
+            let folder = receiveDir.isEmpty
+                ? "your Downloads folder"
+                : (receiveDir as NSString).abbreviatingWithTildeInPath
+            caption = "\(summary) saved to \(folder)"
+        }
+        NSLog("SmartConnect: files: received kind=\(kind) count=\(count)")
+        let item = NotificationBannerItem(
+            key: "files-received:\(UUID().uuidString)",
+            service: 2,
+            app: "Files",
+            pkg: "files",
+            title: title,
+            body: caption,
+            iconPath: nil,
+            replyable: false,
+            actions: [],
+            otp: nil,
+            isCall: false,
+            receivedPaths: paths
+        )
+        NotificationBannerController.shared.show(item, sound: NotificationDelivery.soundEnabled)
+    }
+
+    private static func summary(names: [String], count: Int) -> String {
+        if names.isEmpty {
+            return count == 1 ? "1 file" : "\(count) files"
+        }
+        let shown = names.prefix(2).joined(separator: ", ")
+        if names.count > 2 {
+            return "\(shown) and \(names.count - 2) more"
+        }
+        return shown
+    }
+}
+
+/// Sends files/folders from the Mac to the phone (via the daemon's `send_files` control command),
+/// driving both the menu-bar quick action picker and the Finder Share extension URL handoff.
+@MainActor
+final class FileSender {
+    static let shared = FileSender()
+
+    func pickAndSend() {
+        let panel = NSOpenPanel()
+        panel.title = "Send to Phone"
+        panel.prompt = "Send"
+        panel.message = "Choose files or folders to send to your connected phone."
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK else { return }
+        let paths = panel.urls.map(\.path)
+        if !paths.isEmpty {
+            send(paths: paths)
+        }
+    }
+
+    func send(paths: [String]) {
+        let clean = paths.filter { !$0.isEmpty }
+        guard !clean.isEmpty else { return }
+        Task {
+            // If launched cold from the Finder Share menu, wait briefly for the daemon/phone link.
+            if DaemonClient.shared.status?.connected != true {
+                for _ in 0..<12 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    if DaemonClient.shared.status?.connected == true { break }
+                }
+            }
+            let reply = await DaemonClient.shared.sendFiles(paths: clean)
+            let ok = reply["ok"] as? Bool == true
+            if !ok {
+                let message = reply["message"] as? String ?? "Connect your phone first to send files."
+                showBanner(title: "Couldn't send files", body: message, sound: false)
+                return
+            }
+            let count = reply["fileCount"] as? Int ?? clean.count
+            let label = count == 1 ? "1 file" : "\(count) files"
+            showBanner(title: "Sending to phone", body: "Offering \(label) over local Wi-Fi…", sound: false)
+        }
+    }
+
+    func handleShareURL(_ url: URL) {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
+        var paths = (components.queryItems ?? [])
+            .filter { $0.name == "path" }
+            .compactMap { $0.value }
+            .filter { !$0.isEmpty }
+        if let listPath = (components.queryItems ?? []).first(where: { $0.name == "list" })?.value,
+           !listPath.isEmpty {
+            let listURL = URL(fileURLWithPath: listPath)
+            if let data = try? Data(contentsOf: listURL),
+               let decoded = try? JSONSerialization.jsonObject(with: data) as? [String] {
+                paths.append(contentsOf: decoded.filter { !$0.isEmpty })
+            }
+            // Only remove handoff temp files inside our own Share Extension container tmp folder.
+            if listPath.contains("/Library/Containers/app.smartconnect.mac.share/Data/tmp/") {
+                try? FileManager.default.removeItem(at: listURL)
+            }
+        }
+        guard !paths.isEmpty else {
+            showBanner(title: "Nothing to send", body: "No readable files were shared with Smart Connect.", sound: false)
+            return
+        }
+        send(paths: paths)
+    }
+
+    private func showBanner(title: String, body: String, sound: Bool) {
+        let item = NotificationBannerItem(
+            key: "files-send:\(UUID().uuidString)",
+            service: 2,
+            app: "Files",
+            pkg: "files",
+            title: title,
+            body: body,
+            iconPath: nil,
+            replyable: false,
+            actions: [],
+            otp: nil,
+            isCall: false
+        )
+        NotificationBannerController.shared.show(item, sound: sound)
+    }
+}
+
 // MARK: - Window bridge
 
 @MainActor
@@ -2195,6 +2563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DaemonClient.shared.start()
         NotificationBridge.shared.start()
+        ReceivedFilesBridge.shared.start()
         StreamHost.shared.start()
         // The persistent call bar watches the outgoing-call state; empty when no call, so it
         // can simply be started once at launch.
@@ -2202,8 +2571,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // The menu-bar in-call pill owns the same states (it shows nothing in the menu bar
         // until a call is ringing or ongoing).
         CallMenuBarController.shared.start()
-        // A newer release on GitHub announces itself once per tag: same silent check the
-        // Updates page re-runs by hand.
+        // A fresh check against GitHub's releases runs shortly after launch; a newer release
+        // opens the modal update prompt (same check the Updates page re-runs by hand).
         UpdateChecker.shared.checkOnLaunch()
         // Dev switch: `open -a SmartConnect --args --self-test-update` offers this very build as
         // a release (its own disk image), to exercise the download → replace → restart path
@@ -2232,7 +2601,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        if urls.contains(where: { $0.scheme == "smartconnect" }) {
+        var handledSend = false
+        for url in urls where url.scheme == "smartconnect" {
+            if url.host == "send" {
+                handledSend = true
+                FileSender.shared.handleShareURL(url)
+            }
+        }
+        if !handledSend && urls.contains(where: { $0.scheme == "smartconnect" }) {
             showMainWindow()
         }
     }
@@ -2298,7 +2674,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let started: Date
     }
 
-    private static func runningDaemonProcesses() -> [DaemonProcess] {
+    nonisolated private static func runningDaemonProcesses() -> [DaemonProcess] {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0]
         var size = 0
         guard sysctl(&mib, u_int(mib.count), nil, &size, nil, 0) == 0, size > 0 else { return [] }
@@ -2327,7 +2703,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// replaced. They would otherwise keep the BLE peripheral and the old binary alive, so the new
     /// copy would talk to a daemon it does not own and the phone would not come back without a new
     /// QR scan. With `nil`, every daemon/helper is stopped (used by restartDaemon).
-    private static func stopDaemonAndHelpers(onlyStaleSince buildDate: Date?) {
+    nonisolated private static func stopDaemonAndHelpers(onlyStaleSince buildDate: Date?) {
         var victims = runningDaemonProcesses()
         if let buildDate {
             victims = victims.filter { $0.started < buildDate.addingTimeInterval(-1) }
@@ -2532,10 +2908,12 @@ struct MenuContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if connected {
-                    quickAction(icon: "iphone.slash", label: "Disconnect", enabled: !daemon.busy) {
-                        daemon.disconnect()
+                    let dndOn = s?.dnd == true
+                    quickAction(icon: dndOn ? "moon.fill" : "moon", label: "DND",
+                                enabled: true, selected: dndOn) {
+                        Task { _ = await daemon.setDnd(!dndOn) }
                     }
                 } else if s?.paired == true {
                     quickAction(icon: "link", label: "Connect", enabled: daemon.online && !daemon.busy) {
@@ -2551,6 +2929,9 @@ struct MenuContent: View {
                 }
                 quickAction(icon: "desktopcomputer", label: "Desktop", enabled: connected) {
                     host.startView(2)
+                }
+                quickAction(icon: "square.and.arrow.up", label: "Send", enabled: connected) {
+                    FileSender.shared.pickAndSend()
                 }
                 // Messages and Notifications used to sit behind a segmented picker; they are
                 // panel switches now, so the same icon row carries them. Tapping the selected
@@ -2579,17 +2960,18 @@ struct MenuContent: View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .regular))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(selected ? Color.white
-                                     : (enabled ? Color.secondary : Color.secondary.opacity(0.6)))
-                    .frame(width: 44, height: 44)
+                                     : (enabled ? Color.primary : Color.secondary.opacity(0.6)))
+                    .frame(width: 40, height: 40)
                     .background(Circle().fill(selected ? Color.accentColor
-                                                : Color.primary.opacity(0.04)))
+                                                : Color.primary.opacity(enabled ? 0.08 : 0.04)))
                     .overlay(Circle().strokeBorder(selected ? Color.clear
-                                                     : Color.primary.opacity(0.06)))
+                                                     : Color.primary.opacity(enabled ? 0.10 : 0.06)))
                 Text(label)
                     .font(.caption2)
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .foregroundStyle(selected ? Color.accentColor
+                                     : (enabled ? Color.primary.opacity(0.85) : .secondary))
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
@@ -3391,10 +3773,19 @@ struct PhoneView: View {
                 }
 
                 HStack {
-                    Button(daemon.status?.connected == true ? "Disconnect" : "Connect") {
-                        daemon.status?.connected == true ? daemon.disconnect() : daemon.connect()
+                    if daemon.status?.connected == true {
+                        let dndOn = daemon.status?.dnd == true
+                        Button {
+                            Task { _ = await daemon.setDnd(!dndOn) }
+                        } label: {
+                            Label(dndOn ? "DND On" : "DND",
+                                  systemImage: dndOn ? "moon.fill" : "moon")
+                        }
+                        .help("Do Not Disturb: stop phone notifications on this Mac")
+                    } else {
+                        Button("Connect") { daemon.connect() }
+                            .keyboardShortcut(.defaultAction)
                     }
-                    .keyboardShortcut(.defaultAction)
                     Button("Pair new phone…") {
                         _showPairing.wrappedValue = true
                         daemon.pair()
@@ -4305,12 +4696,12 @@ struct MessagesView: View {
 
 // MARK: - Update checker
 
-/// Looks for a newer build of this project among its GitHub releases. One silent check runs a
-/// few seconds after launch and, when the tag is new, announces itself with a plain macOS
-/// notification whose click opens the release page; Settings ✓ *Updates* shows the same state,
-/// re-checks on demand, and can **download the release's disk image and install it** in place
-/// (replace this bundle, restart the app) — see `install` below. The release page stays one click
-/// away for whoever would rather update by hand.
+/// Looks for a newer build of this project among its GitHub releases. One fresh check runs a
+/// few seconds after launch and every check bypasses URL caching, so a just-published release
+/// is seen immediately. A newer release opens an app-modal prompt with **Download and Install**
+/// (fetch the release's disk image, replace this bundle and restart), **View Release** and
+/// **Later**; Settings ✓ *Updates* shows the same state and can also update in place — see
+/// `install` below.
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
@@ -4321,7 +4712,6 @@ final class UpdateChecker: ObservableObject {
     /// What the browser opens when there is no release to point at (or the tag's own page when
     /// GitHub gives us one, which is what `Release.url` carries).
     static let releasePage = "https://github.com/jitunayak/smart-connect-mac/releases/latest"
-    private static let announcedKey = "updateAnnouncedTag"
     private static let updateDirName = "smartconnect-update"
 
     /// The file the release ships to install from: currently `SmartConnect-<tag>.dmg`, chosen from
@@ -4419,35 +4809,33 @@ final class UpdateChecker: ObservableObject {
         return f
     }()
 
-    /// The launch-time check: scheduled once, a few seconds in, and the only path that
-    /// announces anything (a check from Settings reports through the Settings page instead).
+    /// The launch-time check: scheduled once, a few seconds in. Both this and the Settings
+    /// button run a fresh check; a newer release opens the modal prompt.
     func checkOnLaunch() {
         guard !launchScheduled else { return }
         launchScheduled = true
         Task {
             try? await Task.sleep(nanoseconds: 6_000_000_000)
-            await run(announce: true)
+            await run()
         }
     }
 
-    /// What Settings calls: this batch's phase and status are the answer, nothing is posted.
+    /// What Settings calls: a fresh check on demand (and a newer release opens the same modal).
     func check() async {
-        await run(announce: false)
+        await run()
     }
 
-    private func run(announce: Bool) async {
+    private func run() async {
         guard phase != .checking, !selfTest else { return } // one request at a time against GitHub's rate limit
         phase = .checking
         do {
             let release = try await Self.fetch()
+            self.release = release
+            checkedAt = Date()
             if Self.isNewer(release.tag, than: Self.version) {
-                self.release = release
-                checkedAt = Date()
                 phase = .available
-                if announce { Self.announce(release) }
+                UpdatePromptController.shared.present()
             } else {
-                self.release = release
-                checkedAt = Date()
                 phase = .current
             }
         } catch let e as UpdateError {
@@ -4456,6 +4844,14 @@ final class UpdateChecker: ObservableObject {
             phase = .failed((error as? URLError)?.code == .notConnectedToInternet
                             ? "this Mac is offline" : error.localizedDescription)
         }
+    }
+
+    /// Published date for the modal, in the same format as `status`.
+    var publishedText: String? {
+        guard let release, let at = release.published.flatMap({ Self.iso.date(from: $0) }) else {
+            return nil
+        }
+        return Self.dateFmt.string(from: at)
     }
 
     private struct UpdateError: LocalizedError {
@@ -4494,9 +4890,18 @@ final class UpdateChecker: ObservableObject {
     private static func fetch() async throws -> Release {
         var req = URLRequest(url: URL(string: api)!)
         req.timeoutInterval = 15
+        // "releases/latest" answers with a short max-age; every check must ask GitHub itself
+        // (a freshly published tag must not be hidden by a cached response).
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.setValue("SmartConnect/\(version) (macOS)", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw UpdateError(message: "GitHub sent no reply")
         }
@@ -4509,22 +4914,6 @@ final class UpdateChecker: ObservableObject {
         let p = try JSONDecoder().decode(Payload.self, from: data)
         return Release(tag: p.tag_name, name: p.name, url: p.html_url ?? releasePage,
                        published: p.published_at, asset: asset(from: p.assets))
-    }
-
-    /// At most one announcement per release: the tag that was already announced is remembered
-    /// across launches, so opening the app tomorrow stays quiet about the same version.
-    private static func announce(_ release: Release) {
-        let defaults = UserDefaults.standard
-        guard defaults.string(forKey: announcedKey) != release.tag else { return }
-        defaults.set(release.tag, forKey: announcedKey)
-        let content = UNMutableNotificationContent()
-        content.title = "SmartConnect \(release.tag) is available"
-        content.body = "You have \(version). Settings → Updates has the details."
-        content.sound = NotificationDelivery.soundEnabled ? .default : nil
-        content.userInfo = ["updateURL": release.url]
-        let request = UNNotificationRequest(identifier: "update-available", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request, withCompletionHandler: nil)
-        NSLog("SmartConnect: updates: announcing \(release.tag) (you have \(version))")
     }
 
     // MARK: install
@@ -4789,6 +5178,7 @@ final class UpdateChecker: ObservableObject {
             checkedAt = Date()
             install = .idle
             NSLog("SmartConnect: updates: self-test ready (\(dmg.path), \(size) bytes)")
+            UpdatePromptController.shared.present()
         }
     }
 
@@ -4829,6 +5219,196 @@ final class UpdateChecker: ObservableObject {
     }
 }
 
+/// Owns the app-modal dialog that announces a newer GitHub release. The dialog lives in its own
+/// small window so it appears even when the main window is closed (SmartConnect is a menu-bar
+/// app), is app-modal while open, and keeps showing download progress / failures until the app
+/// hands itself over to `update.sh` and quits.
+@MainActor
+final class UpdatePromptController: NSObject, NSWindowDelegate {
+    static let shared = UpdatePromptController()
+    private var window: NSWindow?
+    private var runningModal = false
+
+    func present() {
+        if let window, window.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let host = NSHostingController(rootView: UpdatePromptView())
+        let window = NSWindow(contentViewController: host)
+        window.title = "SmartConnect Update"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.isMovableByWindowBackground = true
+        window.level = .modalPanel
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.delegate = self
+        window.center()
+        self.window = window
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        if !runningModal {
+            runningModal = true
+            // Start the modal session once the caller returns: a launch check must not block
+            // the rest of startup while the prompt is on screen.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window = self.window, window.isVisible else {
+                    self?.runningModal = false
+                    return
+                }
+                _ = NSApp.runModal(for: window)
+                self.runningModal = false
+            }
+        }
+    }
+
+    /// The modal's Later / View Release path, and the red close button.
+    func dismiss() {
+        guard let window else { return }
+        if runningModal { NSApp.stopModal() }
+        window.close()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        switch UpdateChecker.shared.install {
+        case .installing:
+            // The process is about to terminate for the swap; keep the prompt up.
+            return false
+        case .downloading:
+            UpdateChecker.shared.cancelInstall()
+            return true
+        case .idle, .failed:
+            return true
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if UpdateChecker.shared.installFailed { UpdateChecker.shared.retryInstall() }
+        if runningModal { NSApp.stopModal() }
+        window = nil
+    }
+}
+
+/// Content of the app-modal update prompt: release name, version comparison, disk-image size,
+/// download/install progress with Cancel, or the failure with Try Again / View Release.
+struct UpdatePromptView: View {
+    @ObservedObject private var updates = UpdateChecker.shared
+
+    private var isDownloading: Bool { updates.install == .downloading }
+    private var isInstalling: Bool { updates.install == .installing }
+
+    private var title: String {
+        guard let release = updates.release else { return "Update Available" }
+        return "SmartConnect \(release.tag) is available"
+    }
+
+    private var detail: String {
+        var parts = ["You have version \(UpdateChecker.version)."]
+        if let at = updates.publishedText { parts.append("Published \(at).") }
+        return parts.joined(separator: " ")
+    }
+
+    private var message: String {
+        if updates.installFailed {
+            return "The update could not be completed. Try again, or open the release page."
+        }
+        if isInstalling {
+            return "SmartConnect is replacing this copy and will restart when it is done. Your settings and pairing state are kept."
+        }
+        if isDownloading {
+            return "Downloading the release disk image; the installer starts as soon as it is complete."
+        }
+        guard updates.release?.asset != nil else {
+            return "This release has no disk image to install from. Open the release page to update by hand."
+        }
+        return "Download the update and SmartConnect will replace this copy and restart. Your settings and pairing state are kept."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 38))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.title2.bold())
+                        .lineLimit(2)
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            if let name = updates.release?.name, !name.isEmpty {
+                Text(name)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let asset = updates.release?.asset, updates.available {
+                Text(asset.size > 0
+                     ? "\(asset.name) — \(ByteCountFormatter.string(fromByteCount: asset.size, countStyle: .file))"
+                     : asset.name)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            if let step = updates.installStatus {
+                HStack(alignment: .top, spacing: 8) {
+                    if isDownloading || isInstalling {
+                        ProgressView().controlSize(.small)
+                    }
+                    Text(step)
+                        .font(.callout)
+                        .foregroundStyle(updates.installFailed ? Color.red : Color.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 10) {
+                Button("Later") { UpdatePromptController.shared.dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(isDownloading || isInstalling)
+                Spacer(minLength: 8)
+                if isDownloading {
+                    Button("Cancel") { updates.cancelInstall() }
+                } else if isInstalling {
+                    EmptyView()
+                } else if updates.installFailed {
+                    Button("View Release") { openRelease() }
+                    Button("Try Again") {
+                        updates.retryInstall()
+                        updates.downloadAndInstall()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("View Release") { openRelease() }
+                    if updates.release?.asset != nil {
+                        Button("Download and Install") { updates.downloadAndInstall() }
+                            .keyboardShortcut(.defaultAction)
+                    }
+                }
+            }
+        }
+        .padding(22)
+        .frame(width: 500, height: 330, alignment: .topLeading)
+    }
+
+    private func openRelease() {
+        if let url = URL(string: updates.release?.url ?? UpdateChecker.releasePage) {
+            NSWorkspace.shared.open(url)
+        }
+        UpdatePromptController.shared.dismiss()
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject private var updates = UpdateChecker.shared
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
@@ -4866,10 +5446,62 @@ struct SettingsView: View {
         get { _notificationDelivery.wrappedValue }
         nonmutating set { _notificationDelivery.wrappedValue = newValue }
     }
+    private var _filesError: State<String?> = State(initialValue: nil)
+    private var filesError: String? {
+        get { _filesError.wrappedValue }
+        nonmutating set { _filesError.wrappedValue = newValue }
+    }
+    private var receiveDir: String {
+        daemon.status?.receiveDir ?? "~/Downloads/Smart Connect"
+    }
+    private var receiveDirDisplay: String {
+        (receiveDir as NSString).abbreviatingWithTildeInPath
+    }
+    private var recentFiles: [ReceivedFile] {
+        daemon.status?.recentFiles ?? []
+    }
     private var _error: State<String?> = State(initialValue: nil)
     private var error: String? {
         get { _error.wrappedValue }
         nonmutating set { _error.wrappedValue = newValue }
+    }
+
+    private func chooseReceiveFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose where files from the phone are saved"
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if FileManager.default.fileExists(atPath: receiveDir) {
+            panel.directoryURL = URL(fileURLWithPath: receiveDir, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            let reply = await daemon.setReceiveDir(url.path)
+            if reply["ok"] as? Bool == true {
+                _filesError.wrappedValue = nil
+            } else {
+                _filesError.wrappedValue = reply["message"] as? String ?? "Could not change the folder"
+            }
+        }
+    }
+
+    private func fileIcon(_ kind: String) -> String {
+        switch kind {
+        case "clipboard_image": return "photo"
+        case "clipboard_files": return "doc.on.doc"
+        default: return "folder"
+        }
+    }
+
+    private func fileKindLabel(_ kind: String) -> String {
+        switch kind {
+        case "clipboard_image": return "Clipboard image"
+        case "clipboard_files": return "Clipboard files"
+        default: return "Shared from phone"
+        }
     }
 
     var body: some View {
@@ -4946,7 +5578,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Text("Checks the project's GitHub releases once at launch (a new version announces itself with a notification, once per release) and whenever you press the button. *Download and Install* fetches the release's disk image, replaces this copy with it and starts the new one — the app restarts, your settings and pairing state stay in the state folder. A release ships without an image (or you prefer your own way), *View release* opens the page in your browser.")
+                Text("Checks the project's GitHub releases fresh (bypassing cached responses) a few seconds after launch and whenever you press the button; a newer version opens a modal with **Download and Install**, **View Release** and **Later**. *Download and Install* fetches the release's disk image, replaces this copy with it and starts the new one — the app restarts, your settings and pairing state stay in the state folder. A release ships without an image (or you prefer your own way), *View release* opens the page in your browser.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -4960,9 +5592,64 @@ struct SettingsView: View {
                     // Read fresh on every notification, so this applies from the next one on.
                     UserDefaults.standard.set(value, forKey: NotificationDelivery.key)
                 }
-                Text("How the phone's notifications reach the Mac. **Banner and sound** (the default) shows a floating banner with the source app's icon and plays the alert sound; **Banner only** shows the banner quietly; **Off** raises no banner and no sound — the notification still appears in SmartConnect's own Notifications page. Calls keep their floating card in every mode.")
+                Text("How the phone's notifications reach the Mac. **Banner and sound** (the default) shows a floating banner with the source app's icon and plays the alert sound; **Banner only** shows the banner quietly; **Off** raises no banner and no sound — the notification still appears in SmartConnect's own Notifications page. Calls keep their floating card in every mode. For a blanket silence, use the **DND** button in the menu-bar panel or on the Phone page: it turns the phone's do-not-disturb on for this Mac so the phone stops sending notifications entirely (including calls) until DND is turned off.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            Section("Files from phone") {
+                LabeledContent("Save shared files to") {
+                    HStack(spacing: 8) {
+                        Text(receiveDirDisplay)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(receiveDir)
+                        Button("Change…") { chooseReceiveFolder() }
+                            .controlSize(.small)
+                    }
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        ReceivedFileReveal.openFolder(receiveDir)
+                    } label: {
+                        Label("Show folder in Finder", systemImage: "folder")
+                    }
+                    .controlSize(.small)
+                    Spacer(minLength: 8)
+                }
+                if let filesError {
+                    Text(filesError).font(.caption).foregroundStyle(.red)
+                }
+                if recentFiles.isEmpty {
+                    Text("Files sent from the phone and images or files copied on the phone arrive here. Clipboard images also go straight onto the Mac clipboard; clipboard files are saved here and put on the clipboard.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Recent")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(Array(recentFiles.prefix(12))) { file in
+                        HStack(spacing: 8) {
+                            Image(systemName: fileIcon(file.kind))
+                                .font(.system(size: 13))
+                                .frame(width: 18)
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(file.name)
+                                    .font(.callout)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text("\(fileKindLabel(file.kind)) • \(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Button("Show in Finder") {
+                                ReceivedFileReveal.show(paths: [file.path])
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
             }
             Section("Appearance") {
                 Picker("Theme", selection: _appearance.projectedValue) {

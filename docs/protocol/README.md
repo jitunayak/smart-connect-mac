@@ -17,8 +17,8 @@ in our own words, and class or log-tag names appear only where they help a reade
 |---|---|
 | [pairing-and-discovery.md](pairing-and-discovery.md) | Service 0 handshake, QR pairing, the pairing commit, mDNS and `/readyfor/mdns` discovery frames, Bluetooth LE wake, reconnect |
 | [device-status-and-tiles.md](device-status-and-tiles.md) | Service 25 device status and the rules that decide which feature tiles the phone shows |
-| [clipboard.md](clipboard.md) | Service 9, text clipboard in both directions, and the image/file-clip control plane |
-| [file-exchange.md](file-exchange.md) | Services 2, 24, 30 and 168: fex file transfer (the LAN pull is implemented and verified for app icons), File Station NFS file browsing (implemented; browsing the phone verified), and Share Hub |
+| [clipboard.md](clipboard.md) | Service 9, text clipboard in both directions, image/file clips (PULL + fex receive) |
+| [file-exchange.md](file-exchange.md) | Services 2, 24, 30 and 168: fex file transfer (LAN pull verified for app icons; PC→phone send verified on a phone; service 2 receive for phone→PC files and clipboard clips implemented, not yet verified on a phone), File Station NFS file browsing (implemented; browsing the phone verified), and Share Hub |
 | [notifications.md](notifications.md) | Services 5 and 37, phone notifications on the PC, reply/action/open |
 | [mirroring.md](mirroring.md) | Services 1, 15 and 16: phone screen in a PC window over WebRTC, PC input to the phone |
 | [app-streaming.md](app-streaming.md) | Services 15 and 17: single phone apps in their own PC windows, the app list |
@@ -174,12 +174,12 @@ are absent there are still used on the wire.
 |---|---|---|---|---|
 | 0 | Manager: handshake, pairing commit, disconnect | 3 / - | Implemented, verified on a device | [pairing-and-discovery.md](pairing-and-discovery.md) |
 | 1 | Session control for mirror, desktop and virtual-phone views | 10 / 2 | PC-started mirror implemented and verified; phone-started views (Screen share and Mobile desktop tiles, behind `--extra-tiles 1`) and the PC-started desktop view implemented, not verified | [mirroring.md](mirroring.md) |
-| 2 | File exchange ("fex" / FileEx) | 5 / 3 | The fex pull is implemented (used for service 17 app icons); service 2 offers themselves (clipboard images) not wired yet | [file-exchange.md](file-exchange.md#3-fex--fileex-service-2) |
+| 2 | File exchange ("fex" / FileEx) | 5 / 3 | fex pull implemented and verified for service 17 app icons; PC→phone service 2 send (fex sender) implemented and verified on a phone (inner `cmd: 1`); phone→PC service 2 offers accepted and pulled for file shares and clipboard image/file clips (zip + direct `/downloadFile` fallback), not yet verified on a phone | [file-exchange.md](file-exchange.md) |
 | 3 | Webcam | 3 / 3 | Implemented and advertised; a live session and the front/back camera switch verified with a phone | [webcam.md](webcam.md) |
 | 5 | Notifications (apps on the phone's show list) | 2 / 2 | Implemented, verified | [notifications.md](notifications.md) |
 | 7 | Windows-internal (embedded web view and media plugins) | - / - | Not used on the phone link | - |
 | 8 | Web-view messages; the phone sends one while it shows a confirmation screen | - / - | Ignored | - |
-| 9 | Clipboard | 4 / 3 | Text implemented and verified; image/file clips recognised, not fetched yet | [clipboard.md](clipboard.md) |
+| 9 | Clipboard | 4 / 3 | Text implemented and verified both ways; image/file clips from the phone implemented (PULL + fex receive + pasteboard/save), not yet verified on a phone | [clipboard.md](clipboard.md) |
 | 10 | Display information for the phone's desktop mode | - / - | Not implemented | - |
 | 13 | Hotspot | 1 / 2 | Implemented, not verified on a device | [hotspot.md](hotspot.md) |
 | 15 | App Stream: WebRTC signalling for mirroring and per-app windows | 16 / 3 | Implemented, verified | [mirroring.md](mirroring.md), [app-streaming.md](app-streaming.md) |
@@ -252,5 +252,7 @@ Windows, for comparison (OBSERVED):
   `Log.isLoggable`, so the app's debug output can be enabled with
   `adb shell setprop log.tag.MotoDesktopLog DEBUG` followed by restarting the app (OBSERVED). Several
   pitfalls in these docs were found that way.
-- This project's daemon records every frame of a verified session to a private JSONL file. Those
-  logs can contain clipboard text and file names, so never publish them.
+- This project's daemon can record every frame of a session to a private JSONL file
+  (`--session-log`). Keys, tokens, passwords, fingerprints, clipboard text and file names/paths
+  are redacted, but the logs still hold the phone's ids, app list, network details and input sent
+  to the phone — never publish them.

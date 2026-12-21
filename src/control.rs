@@ -5,11 +5,13 @@
 //! - `connect`    → `{"ok":bool,"message":…}` (dial the phone's `/readyfor/mdns`)
 //! - `disconnect` → `{"ok":bool,"message":…}`
 //! - `pair`       → `{"ok":bool,"message":…,"qr":"<svg path>"}` (fresh invite for a new phone)
+//! - `{"cmd":"dnd","on":bool}` → asks the phone to stop pushing notifications to this PC (svc 25 `cmd 6`)
+//! - `{"cmd":"send_files","paths":["/abs/path",…]}` → starts a fex server and offers the files on svc 2
 //! - `{"cmd":"watch","services":[…]}` → `{"service":N,"data":…}` per phone frame of those services;
 //!   an empty list means every phone service. Daemon-local events use the reserved id
 //!   [`crate::proto::SERVICE_LOCAL_EVENTS`] (-1) and are only sent when that id is listed, e.g.
 //!   `{"service":-1,"data":{"event":"notification_action","kind":"action",…}}`
-//!   (`notifications::click_event`).
+//!   (`notifications::click_event`) or `{"event":"files_received",…}` (`file_transfer`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -69,6 +71,19 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                         Err(RecvError::Closed) => return Ok(()),
                     }
                 }
+            }
+            if v.get("cmd").and_then(serde_json::Value::as_str) == Some("send_files") {
+                let paths: Vec<String> = v
+                    .get("paths")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|a| a.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let reply = match crate::file_transfer::send_files(daemon.clone(), &paths).await {
+                    Ok(val) => val.to_string(),
+                    Err(e) => json!({ "ok": false, "message": format!("{e:#}") }).to_string(),
+                };
+                wr.write_all(format!("{reply}\n").as_bytes()).await?;
+                continue;
             }
             let reply = json_command(&daemon, &v);
             wr.write_all(format!("{reply}\n").as_bytes()).await?;
@@ -138,6 +153,35 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
         }
         // {"cmd":"notif_mute","pkg":"com.example","mute":true|false}: per-app mute list (no pkg: list it).
         "notif_mute" => crate::notifications::mute_command(v).to_string(),
+        // {"cmd":"dnd","on":true|false}: ask the phone to stop sending notifications to this PC.
+        "dnd" => {
+            let Some(on) = v.get("on").and_then(serde_json::Value::as_bool) else {
+                return json!({ "ok": false, "message": "dnd needs on (true or false)" }).to_string();
+            };
+            daemon.set_dnd(on);
+            json!({
+                "ok": true,
+                "message": if on { "do not disturb on" } else { "do not disturb off" },
+                "dnd": on
+            })
+            .to_string()
+        }
+        // {"cmd":"set_receive_dir","path":"/absolute/folder"}: where phone→Mac files are saved.
+        "set_receive_dir" => {
+            let path = s("path");
+            if path.is_empty() {
+                return json!({ "ok": false, "message": "set_receive_dir needs path" }).to_string();
+            }
+            match daemon.set_receive_dir(std::path::PathBuf::from(path)) {
+                Ok(dir) => json!({
+                    "ok": true,
+                    "message": "receive folder updated",
+                    "receiveDir": dir.display().to_string()
+                })
+                .to_string(),
+                Err(e) => json!({ "ok": false, "message": format!("{e:#}") }).to_string(),
+            }
+        }
         // {"cmd":"send","service":N,"data":{…}}: forward a service message to the phone.
         "send" => {
             let (Some(svc), Some(data)) = (v.get("service").and_then(serde_json::Value::as_i64), v.get("data")) else {

@@ -30,16 +30,24 @@ and [docs/](docs/) for details.
     `statfs` probe in the helper, the GTK app and the plugin). Left: the daemon spawning/supervising
     `smartconnect-files` itself (auto-mount without a front-end), and verifying the reconnect against
     a real phone (tested end to end against this crate's own NFS-over-TLS server).
-- **Clipboard images and files.** Control plane understood (service 9 file-list + PULL); the daemon
-  now recognises an incoming image/file clip but does not fetch it yet. The bytes move over **fex**
-  (service 2), which is now fully reverse-engineered and implemented for app icons: TLS pinned to
-  the advertised fingerprint, a WebSocket of `action`/`ack` text frames, `GET /download` of a zip,
-  `status` type 1 (see `docs/protocol/file-exchange.md` §3; the X25519/HKDF/Ed25519 crypto in the
-  older notes is the cloud path, not the LAN one). Left: send PULL for an image clip, catch the
-  service 2 `FileExSendData`, pull it with `smartconnect_fex::client::pull` (check whether clipboard
-  sends use the zip mode or the per-file `/downloadFile` mode), and put the image on the clipboard.
-- **Send and receive single files (fex).** The fex client can pull an offer (`smartconnect-fex
-  pull`), but there's no way to send a file to the phone or to accept one the phone sends, and no UI.
+- **Clipboard images and files (🟡 implemented, not yet verified on a phone).** The daemon now
+  sends `PULL` for a valid non-text clip, catches the service 2 `FileExSendData`, pulls it with
+  `smartconnect_fex::client::pull_files()` (zip `/download`, falling back to the direct per-file
+  `/downloadFile` mode) and puts images on the clipboard or saves file clips into the receive
+  folder and puts their file URLs on the clipboard (macOS helper; `wl-copy` on Linux). Images are
+  cached under `<cache dir>/clipboard/`; `recentFiles` and `files_received`/`file_receive_failed`
+  events report the result. Left: verify with a real phone (one copied image and one copied file),
+  confirm whether clipboard clips use zip or direct mode, and check Linux clipboard image types.
+  Sending clipboard image/file clips from the PC is not implemented (plain files/folders are, see
+  below).
+- **Send and receive files (fex).** **Sending files/folders PC→phone is implemented and verified
+  on a phone** (fex sender server, inner service 2 `cmd: 1`; macOS menu-bar **Send** and Finder
+  **Share → Smart Connect**, control socket `send_files`). Phone→PC "send files" offers over
+  service 2 are accepted and pulled in the background into the receive folder (default
+  `~/Downloads/Smart Connect`, configurable via `--receive-dir`, `SMARTCONNECT_RECEIVE_DIR`,
+  `set_receive_dir` and macOS Settings); collisions get a ` (n)` suffix, traversal is blocked, and
+  the cap is 256 MiB / 2,048 files per offer. Left: verify phone→PC receive with a live phone
+  share; drag-and-drop (service 24) is not built.
 
 ## App streaming
 

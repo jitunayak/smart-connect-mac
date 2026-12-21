@@ -21,6 +21,7 @@ pub mod client;
 pub mod frame;
 pub mod http;
 pub mod icons;
+pub mod server;
 pub mod tls;
 pub mod zip;
 

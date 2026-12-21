@@ -5,22 +5,40 @@
 //! the central directory, which has the real sizes. Icon archives are Store-only (PNGs are already
 //! compressed); Deflate is supported too. Zip64 and encryption are not.
 
+use std::fs::File;
+use std::io::{BufWriter, Read, Write};
+use std::path::Path;
+
 use anyhow::{Context, Result, bail};
 
 const EOCD_SIG: u32 = 0x0605_4b50;
 const CDH_SIG: u32 = 0x0201_4b50;
 const LFH_SIG: u32 = 0x0403_4b50;
+const DD_SIG: u32 = 0x0807_4b50;
 const METHOD_STORE: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
 /// Refuse to inflate any single entry past this, whatever its header claims.
 const MAX_ENTRY: usize = 256 * 1024 * 1024;
 const MAX_ENTRIES: usize = 65_535;
+/// UTF-8 general purpose bit flag.
+const FLAG_UTF8: u16 = 1 << 11;
+/// Streaming data-descriptor flag (bit 3).
+const FLAG_DATA_DESCRIPTOR: u16 = 1 << 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The name as stored (may contain `/` for nested paths; callers sanitise).
     pub name: String,
     pub data: Vec<u8>,
+}
+
+/// One file to pack into a Store-only zip archive.
+#[derive(Debug, Clone)]
+pub struct ZipSource {
+    /// Relative name stored in the archive (use `/` separators).
+    pub name: String,
+    /// On-disk path to read the entry bytes from.
+    pub path: std::path::PathBuf,
 }
 
 fn u16_at(b: &[u8], at: usize) -> Result<u16> {
@@ -33,24 +51,128 @@ fn u32_at(b: &[u8], at: usize) -> Result<u32> {
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
+const CRC32_TABLE: [u32; 256] = {
+    let mut t = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        t[i] = c;
+        i += 1;
+    }
+    t
+};
+
+/// Updates a running IEEE 802.3 CRC-32 state (start with `0`, pass the previous result each call).
+pub fn crc32_update(crc: u32, data: &[u8]) -> u32 {
+    !data.iter().fold(!crc, |c, &b| CRC32_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+}
+
 /// CRC-32 (IEEE 802.3, reflected, as zip uses).
 pub fn crc32(data: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut t = [0u32; 256];
-        let mut i = 0;
-        while i < 256 {
-            let mut c = i as u32;
-            let mut k = 0;
-            while k < 8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-                k += 1;
-            }
-            t[i] = c;
-            i += 1;
+    crc32_update(0, data)
+}
+
+/// Writes `sources` into `dest` as a Store-only streaming-mode zip (flag bit 3 + UTF-8 flag),
+/// returning the archive's total byte size. Rejects archives that would need Zip64.
+pub fn write_store_zip(dest: &Path, sources: &[ZipSource]) -> Result<u64> {
+    if sources.len() >= MAX_ENTRIES {
+        bail!("zip: too many entries ({})", sources.len());
+    }
+    let out_file = File::create(dest).with_context(|| format!("creating zip {}", dest.display()))?;
+    let mut out = BufWriter::with_capacity(64 * 1024, out_file);
+    let mut central = Vec::new();
+    let mut offset: u64 = 0;
+    let mut buf = vec![0u8; 64 * 1024];
+
+    for src in sources {
+        if offset > u32::MAX as u64 {
+            bail!("zip: archive exceeds 4 GiB (Zip64 not supported)");
         }
-        t
-    };
-    !data.iter().fold(!0u32, |c, &b| TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8))
+        let name_bytes = src.name.as_bytes();
+        if name_bytes.len() > u16::MAX as usize {
+            bail!("zip: entry name too long");
+        }
+        let flags = FLAG_DATA_DESCRIPTOR | FLAG_UTF8;
+        let local_offset = offset as u32;
+
+        // Local file header (CRC and sizes live in the trailing data descriptor).
+        let mut lfh = Vec::with_capacity(30 + name_bytes.len());
+        lfh.extend_from_slice(&LFH_SIG.to_le_bytes());
+        lfh.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        lfh.extend_from_slice(&flags.to_le_bytes());
+        lfh.extend_from_slice(&METHOD_STORE.to_le_bytes());
+        lfh.extend_from_slice(&[0; 4]); // mod time, date
+        lfh.extend_from_slice(&[0; 12]); // crc, compressed, uncompressed (in descriptor)
+        lfh.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        lfh.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        lfh.extend_from_slice(name_bytes);
+        out.write_all(&lfh)?;
+        offset += lfh.len() as u64;
+
+        // Stream file bytes while updating CRC-32.
+        let mut f = File::open(&src.path).with_context(|| format!("opening {}", src.path.display()))?;
+        let mut crc = 0u32;
+        let mut size: u64 = 0;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            crc = crc32_update(crc, &buf[..n]);
+            out.write_all(&buf[..n])?;
+            size += n as u64;
+            if size >= u32::MAX as u64 {
+                bail!("zip: entry exceeds 4 GiB (Zip64 not supported)");
+            }
+        }
+        offset += size;
+
+        let mut dd = [0u8; 16];
+        dd[0..4].copy_from_slice(&DD_SIG.to_le_bytes());
+        dd[4..8].copy_from_slice(&crc.to_le_bytes());
+        dd[8..12].copy_from_slice(&(size as u32).to_le_bytes());
+        dd[12..16].copy_from_slice(&(size as u32).to_le_bytes());
+        out.write_all(&dd)?;
+        offset += dd.len() as u64;
+
+        central.extend_from_slice(&CDH_SIG.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&flags.to_le_bytes());
+        central.extend_from_slice(&METHOD_STORE.to_le_bytes());
+        central.extend_from_slice(&[0; 4]); // mod time, date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&(size as u32).to_le_bytes());
+        central.extend_from_slice(&(size as u32).to_le_bytes());
+        central.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        central.extend_from_slice(&[0; 12]); // extra, comment, disk, int attr, ext attr (part)
+        central.extend_from_slice(&local_offset.to_le_bytes());
+        central.extend_from_slice(name_bytes);
+    }
+
+    if offset > u32::MAX as u64 || central.len() > u32::MAX as usize {
+        bail!("zip: archive exceeds 4 GiB (Zip64 not supported)");
+    }
+    let cd_offset = offset as u32;
+    let cd_size = central.len() as u32;
+    out.write_all(&central)?;
+    offset += central.len() as u64;
+
+    let mut eocd = [0u8; 22];
+    eocd[0..4].copy_from_slice(&EOCD_SIG.to_le_bytes());
+    eocd[8..10].copy_from_slice(&(sources.len() as u16).to_le_bytes());
+    eocd[10..12].copy_from_slice(&(sources.len() as u16).to_le_bytes());
+    eocd[12..16].copy_from_slice(&cd_size.to_le_bytes());
+    eocd[16..20].copy_from_slice(&cd_offset.to_le_bytes());
+    out.write_all(&eocd)?;
+    offset += eocd.len() as u64;
+    out.flush()?;
+    Ok(offset)
 }
 
 /// Every file entry (directories skipped), in central-directory order.
@@ -96,35 +218,35 @@ pub fn read_all(archive: &[u8]) -> Result<Vec<Entry>> {
             continue;
         }
         if flags & 1 != 0 {
-            bail!("zip: {name} is encrypted");
+            bail!("zip: an entry is encrypted");
         }
         if csize == u32::MAX as usize || usize_ == u32::MAX as usize {
-            bail!("zip: {name} needs Zip64");
+            bail!("zip: an entry needs Zip64");
         }
         if usize_ > MAX_ENTRY {
-            bail!("zip: {name} is too large ({usize_} bytes)");
+            bail!("zip: an entry is too large ({usize_} bytes)");
         }
         if u32_at(archive, local)? != LFH_SIG {
-            bail!("zip: bad local header for {name}");
+            bail!("zip: bad local header");
         }
         let start = local + 30 + u16_at(archive, local + 26)? as usize + u16_at(archive, local + 28)? as usize;
-        let raw = archive.get(start..start + csize).with_context(|| format!("zip: {name} runs past the end"))?;
+        let raw = archive.get(start..start + csize).context("zip: an entry runs past the end")?;
         let data = match method {
             METHOD_STORE => {
                 if csize != usize_ {
-                    bail!("zip: stored entry {name} has mismatched sizes");
+                    bail!("zip: a stored entry has mismatched sizes");
                 }
                 raw.to_vec()
             }
             METHOD_DEFLATE => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, usize_)
-                .map_err(|e| anyhow::anyhow!("zip: inflating {name}: {e:?}"))?,
-            m => bail!("zip: {name} uses unsupported compression method {m}"),
+                .map_err(|e| anyhow::anyhow!("zip: inflating an entry: {e:?}"))?,
+            m => bail!("zip: an entry uses unsupported compression method {m}"),
         };
         if data.len() != usize_ {
-            bail!("zip: {name} is {} bytes, expected {usize_}", data.len());
+            bail!("zip: an entry is {} bytes, expected {usize_}", data.len());
         }
         if crc32(&data) != crc {
-            bail!("zip: CRC mismatch in {name}");
+            bail!("zip: CRC mismatch in an entry");
         }
         out.push(Entry { name, data });
     }
