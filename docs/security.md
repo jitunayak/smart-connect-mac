@@ -118,7 +118,8 @@ These are the kinds of things the Windows app allows too. A paired phone can:
 
 ## Data on disk
 
-State directory: `$XDG_DATA_HOME/smartconnect-linux/`, usually `~/.local/share/smartconnect-linux/`.
+State directory: `$XDG_DATA_HOME/smartconnect-linux/`, usually `~/.local/share/smartconnect-linux/`
+(macOS: `~/Library/Application Support/SmartConnect/`).
 The daemon creates it with mode 0700 and sets 0700 again on every start, so other local users can't
 read anything in it. Files with secrets or a live token are also 0600 themselves, and the daemon
 tightens them when it rewrites files left by older versions.
@@ -130,6 +131,7 @@ tightens them when it rewrites files left by older versions.
 | `pairing-qr.svg` | 0600 | The current pairing QR, with a live token | **Sensitive while the token is valid.** |
 | `identity.json` | 0600 | This PC's ids and display name | Identifying, not secret. |
 | `phone-endpoints.json` | 0600 | The phone's last LAN address and discovery port | Personal (network info). |
+| `sms-cache.json` | 0600 | Local backup of messages and contact names from the phone's SMS store | **Personal.** Message bodies, phone numbers and contact names. Delete it to clear the local backup. |
 | `sessions/*.jsonl` | 0600, in a 0700 directory | Frame logs, only written with `--session-log` (see [below](#session-logs)) | **Personal**, with secrets redacted. |
 | `cert.pem` | umask (0644) | The public certificate | Public. |
 | `notif-mute.json` | umask (0644) | Package names you muted | Low. |
@@ -154,7 +156,7 @@ Elsewhere:
 | `~/.cache/smartconnect-linux/clipboard/` | Copies of images received from the phone's clipboard before they go on the local clipboard (macOS: `~/Library/Caches/SmartConnect/clipboard/`) | until deleted |
 | `~/Downloads/Smart Connect/` (or the configured receive folder) | Files sent from the phone and clipboard file clips, saved with sanitised names | until deleted |
 | NetworkManager | A `SmartConnect-XXXX` Wi-Fi profile with its password while you use the Hotspot tile. Deleted when the phone stops the hotspot. | It stays if the daemon stops first. |
-| Memory only | Phone status, the last 30 notifications, the SMS cache and the last 40 received-file entries (`recentFiles`) | daemon lifetime |
+| Memory only | Phone status, the last 30 notifications and the last 40 received-file entries (`recentFiles`) | daemon lifetime |
 
 ## Logging and redaction
 

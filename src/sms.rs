@@ -7,8 +7,11 @@
 //! `enabled:true`); `cmd 18` (PC messages ready) enables it the first time a PC sends it.
 
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -119,7 +122,7 @@ fn now_ms() -> i64 {
 }
 
 /// One message as the PC keeps it.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Msg {
     pub id: i64,
     pub kind: i64,
@@ -189,6 +192,26 @@ pub struct SmsState {
     pub send_availability: Option<Value>,
     /// Recent `cmd 5`/`cmd 6` replies, newest first.
     pub send_results: Vec<Value>,
+    /// Set when the messages or names kept in the local backup changed.
+    #[serde(skip)]
+    dirty: bool,
+}
+
+/// File name and schema version of the local SMS backup (`<state dir>/sms-cache.json`).
+pub const CACHE_FILE: &str = "sms-cache.json";
+const CACHE_VERSION: u32 = 1;
+
+/// What the local backup stores: the messages and contact names needed to show the Messages
+/// page immediately after a daemon restart. Live status flags (`usable`, send results) are not
+/// restored, because they describe the current phone session and are refreshed on connect.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct CachedSms {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    messages: Vec<Msg>,
+    #[serde(default)]
+    names: BTreeMap<String, String>,
 }
 
 impl SmsState {
@@ -211,31 +234,49 @@ impl SmsState {
         match c {
             Some(cmd::PERMISSION | cmd::PERMISSION_STATE) => self.usable = Some(data),
             // Older phones send a bare array; ver > 3 wraps it as MessageSyncBean{action:4,…}.
-            Some(cmd::MESSAGES) => match &data {
-                Value::Array(list) => self.upsert(KIND_SMS, list, true),
-                v => self.upsert(kind_of(v), bean_list(v), true),
-            },
+            Some(cmd::MESSAGES) => {
+                match &data {
+                    Value::Array(list) => self.upsert(KIND_SMS, list, true),
+                    v => self.upsert(kind_of(v), bean_list(v), true),
+                }
+                self.dirty = true;
+            }
             Some(cmd::MESSAGES_PLUS) => {
                 let first = data.get("currentBatch").and_then(Value::as_i64).unwrap_or(1) <= 1;
                 self.upsert(kind_of(&data), bean_list(&data), first);
+                self.dirty = true;
             }
-            Some(cmd::MESSAGES_CHANGED) => self.upsert(kind_of(&data), bean_list(&data), false),
+            Some(cmd::MESSAGES_CHANGED) => {
+                self.upsert(kind_of(&data), bean_list(&data), false);
+                self.dirty = true;
+            }
             Some(cmd::MMS_PARTS) => {
                 if let Value::Array(list) = &data {
                     self.upsert(KIND_MMS, list, false);
+                    self.dirty = true;
                 }
             }
             Some(cmd::MESSAGES_DELETED) => {
                 let kind = kind_of(&data);
+                let mut removed = false;
                 for id in data.get("deleteList").and_then(Value::as_array).into_iter().flatten() {
                     let id = id.as_i64().or_else(|| id.as_str().and_then(|s| s.parse().ok()));
                     if let Some(id) = id {
-                        self.messages.remove(&(kind, id));
+                        removed |= self.messages.remove(&(kind, id)).is_some();
                     }
                 }
+                if removed {
+                    self.dirty = true;
+                }
             }
-            Some(cmd::CONTACTS | cmd::CONTACTS_BY_ID) => self.add_contacts(&data),
-            Some(cmd::CONTACTS_CHANGED) => self.add_contacts(data.get("contactBeanList").unwrap_or(&Value::Null)),
+            Some(cmd::CONTACTS | cmd::CONTACTS_BY_ID) => {
+                self.add_contacts(&data);
+                self.dirty = true;
+            }
+            Some(cmd::CONTACTS_CHANGED) => {
+                self.add_contacts(data.get("contactBeanList").unwrap_or(&Value::Null));
+                self.dirty = true;
+            }
             Some(cmd::PHONE_NUMBER) => self.sims = Some(data),
             Some(cmd::SEND_AVAILABILITY) => self.send_availability = Some(data),
             Some(cmd::SEND_ACCEPTED | cmd::SEND_RESULT) => {
@@ -316,6 +357,81 @@ impl SmsState {
             "send_results": self.send_results,
         })
     }
+
+    /// Serialises the local backup if messages or names changed since the last save.
+    fn cache_bytes(&mut self) -> Option<Vec<u8>> {
+        if !self.dirty {
+            return None;
+        }
+        let cache = CachedSms {
+            version: CACHE_VERSION,
+            messages: self.messages.values().cloned().collect(),
+            names: self.names.clone(),
+        };
+        match serde_json::to_vec(&cache) {
+            Ok(bytes) => Some(bytes),
+            Err(e) => {
+                tracing::warn!("sms: serialising local cache failed: {e}");
+                None
+            }
+        }
+    }
+
+    /// Replaces the in-memory messages and contact names with a loaded backup.
+    fn apply_cache(&mut self, cache: CachedSms) {
+        self.messages.clear();
+        for m in cache.messages {
+            self.messages.insert((m.kind, m.id), m);
+        }
+        self.names = cache.names;
+        self.dirty = false;
+    }
+}
+
+/// Reads the local backup into `store()`. A missing file is fine (first run); a corrupt one is
+/// ignored so the phone sync can rebuild it.
+fn load_cache(path: &Path) -> Result<usize> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+    };
+    let cache: CachedSms = serde_json::from_slice(&bytes).context("parsing saved SMS cache")?;
+    if cache.version > CACHE_VERSION {
+        anyhow::bail!("unsupported saved SMS cache version {}", cache.version);
+    }
+    let count = cache.messages.len();
+    store().lock().unwrap().apply_cache(cache);
+    Ok(count)
+}
+
+/// Atomically writes the backup with owner-only permissions (message bodies and numbers are
+/// personal data).
+fn write_cache(path: &Path, data: &[u8]) -> Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    }
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or(CACHE_FILE);
+    let tmp = path.with_file_name(format!(".{file_name}.{}.part", std::process::id()));
+    let result = (|| -> Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .context("creating temporary SMS cache")?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 fn bean_list(v: &Value) -> &[Value] {
@@ -346,22 +462,39 @@ pub fn request_sync(daemon: &Daemon) {
     send(request_messages(KIND_SMS));
 }
 
-/// Keeps `store()` up to date from `daemon.from_phone`. Called once (from the control server).
+/// Keeps `store()` up to date from `daemon.from_phone` and mirrors messages and contact names
+/// to `<state dir>/sms-cache.json` so the next start can show them before the phone answers.
+/// Called once (from the control server).
 pub fn spawn_collector(daemon: Arc<Daemon>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     if STARTED.set(()).is_err() {
         return;
     }
     let mut rx = daemon.from_phone.subscribe();
+    let cache_path: PathBuf = daemon.session_dir.with_file_name(CACHE_FILE);
+    match load_cache(&cache_path) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(messages = n, "sms: loaded saved cache"),
+        Err(e) => tracing::warn!("sms: ignoring saved cache: {e:#}"),
+    }
     tokio::spawn(async move {
         loop {
             match rx.recv().await {
                 Ok((svc, data)) => {
-                    let became_enabled = {
+                    let (became_enabled, to_save) = {
                         let mut st = store().lock().unwrap();
                         let was = st.enabled();
-                        st.apply(svc, &data) && !was && st.enabled()
+                        let applied = st.apply(svc, &data);
+                        let became_enabled = applied && !was && st.enabled();
+                        let bytes = if applied { st.cache_bytes() } else { None };
+                        (became_enabled, bytes)
                     };
+                    if let Some(bytes) = to_save {
+                        match write_cache(&cache_path, &bytes) {
+                            Ok(()) => store().lock().unwrap().dirty = false,
+                            Err(e) => tracing::warn!("sms: saving local backup failed: {e:#}"),
+                        }
+                    }
                     if became_enabled && PENDING_SYNC.swap(false, std::sync::atomic::Ordering::SeqCst) {
                         request_sync(&daemon);
                     }
@@ -445,5 +578,32 @@ mod tests {
         assert_eq!(st.messages.len(), 1);
         st.apply(204, &json!({"cmd":11,"pId":110,"data":{"action":4,"type":1,"messageBeanList":[bean(9,1,"123456789","me","b",2,1)]}}));
         assert_eq!(st.messages.keys().copied().collect::<Vec<_>>(), vec![(1, 9)]);
+    }
+
+    #[test]
+    fn local_cache_roundtrip_and_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("smartconnect-sms-cache-{}-{}", std::process::id(), now_ms()));
+        let path = dir.join(CACHE_FILE);
+        let mut st = SmsState::default();
+        st.apply(204, &json!({"ver":"5.0","cmd":2,"pId":110,"data":[{"id":5,"name":"Mum","phone":["+1 555-555-0123"]}]}));
+        st.apply(204, &json!({"ver":"5.0","cmd":29,"pId":110,"data":{"action":4,"type":1,"totalCount":2,"currentBatch":1,"totalBatches":1,
+            "messageBeanList":[
+                bean(1,1,"+1 555 555 0123","+910000000000","hello",1000,1),
+                bean(2,2,"+910000000000","5555550123","hey back",2000,1)]}}));
+        let bytes = st.cache_bytes().expect("changed state should be saved");
+        write_cache(&path, &bytes).unwrap();
+        st.dirty = false;
+        assert!(st.cache_bytes().is_none());
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let loaded: CachedSms = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut restored = SmsState::default();
+        restored.apply_cache(loaded);
+        assert_eq!(restored.threads(), st.threads());
+        assert_eq!(restored.thread("5555550123").len(), 2);
+        assert_eq!(restored.threads()[0]["name"], "Mum");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

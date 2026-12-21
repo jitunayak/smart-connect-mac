@@ -131,9 +131,13 @@ sequenceDiagram
 
 ## This project
 
-- `sms_threads` sends `cmd 18` (only while not enabled), then `12`, `1` and `28` for SMS, and
-  returns the cached conversations; when the phone later reports `enabled: true`, the sync is sent
-  again automatically.
+- `sms_threads` sends `cmd 18` (only while not enabled), then `12`, `1` and `28` for SMS when
+  `"sync"` is not `false`, and returns the cached conversations; when the phone later reports
+  `enabled: true`, the sync is sent again automatically. `sms_thread` asks for the SMS list only
+  when syncing is requested and the phone is connected. Both return the local cache while offline.
+- The daemon mirrors messages and contact names to `<state dir>/sms-cache.json` (mode 0600,
+  written atomically after each change) and loads it at startup, before the control socket accepts
+  requests. Live status flags (`usable`, send results) stay in memory and refresh on connect.
 - Conversations are grouped by the other party's address: the last 10 digits for phone numbers (so
   local and international forms match), the lowercased text for alphanumeric senders.
 - `sms_send` sends `cmd 4` with a fresh `requestId`; results from `cmd 5`/`cmd 6` are kept for

@@ -37,6 +37,10 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 |---|---|
 | ![SMS conversation list in the Messages page](docs/img/messages.png) | ![Settings page with Stream apps in, advertise-every-tile and data locations](docs/img/settings.png) |
 
+| Menu-bar panel |
+|---|
+| ![Menu-bar panel showing the connected phone card, DND / Mirror / Desktop / Send / SMS / Alerts quick actions and menu rows](docs/img/menu-bar.png) |
+
 ## Contents
 
 1. [Install](#install)
@@ -59,11 +63,11 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 <details open>
 <summary><h2>Install</h2></summary>
 
-1. Download **`SmartConnect-1.0.0.dmg`** from the
-   [v1.0.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v1.0.0).
+1. Download **`SmartConnect-1.1.0.dmg`** from the
+   [v1.1.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v1.1.0).
 2. Open the disk image and drag **SmartConnect** into **Applications**.
-3. Launch it. It has no Dock icon by default and lives in the **menu bar** (click the phone glyph
-   to open the panel, or *Open* to show the main window).
+3. Launch it. It has no Dock icon by default and lives in the **menu bar** (click the Smart Connect
+   menu-bar icon to open the panel, or *Open* to show the main window).
 
 macOS asks for **Local Network** access the first time — allow it, or the phone cannot be found.
 Allow **Bluetooth** too if you want the phone to be woken while Smart Connect is in the background.
@@ -128,7 +132,7 @@ its protocol work with the Linux project, so details on each service live in the
 | Clipboard images and files copied on the phone | 🟡 | The phone's file/image clip gets a service 9 `PULL`; the bytes arrive over fex. Images are cached and put on the Mac pasteboard, clipboard files are saved to the receive folder and put on the pasteboard as file URLs. Built and unit-tested; live phone check pending. |
 | Files sent from the phone | 🟡 | The phone's "send files" service 2 fex offer is pulled in the background and saved to the receive folder (default `~/Downloads/Smart Connect`), with a floating banner (**Show in Finder**) and a **Settings → Files from phone** folder picker and recent list. Built and unit-tested; live phone check pending. |
 | Sending files to the phone (Finder Share + quick panel) | ✅ | Menu-bar **Send** quick action (file/folder picker) and the **Smart Connect** Finder Share extension (`SmartConnectShare.appex`) hand selected items to the daemon's `send_files` command, which starts a TLS+WS+HTTP fex server and advertises a service 2 `FileExSendData` offer (`cmd: 1`). Verified live: the phone connects, pulls the zip and reports `Complete`. |
-| SMS (threads, conversation, send, mark read) | 🟡 | The **Messages** page lists conversations, shows received/sent bubbles, sends through the phone and opens (marks read) a thread. |
+| SMS (threads, conversation, send, mark read) | 🟡 | The **Messages** page lists conversations, shows received/sent bubbles, sends through the phone and opens (marks read) a thread. Messages and contact names are backed up locally to `sms-cache.json`, so the list loads immediately after a restart and stays browsable offline. |
 | Calling UI | 🟡 | Ringing / ongoing cards, Accept · Decline · Silence, and the menu-bar call pill. See [Calling](#calling). |
 
 **Mirroring and app streaming**
@@ -282,7 +286,7 @@ Local data lives under:
 
 | Path | What |
 |---|---|
-| `~/Library/Application Support/SmartConnect/` | keys, pairing state, saved wallpaper, session logs, saved receive folder (`receive-dir`) |
+| `~/Library/Application Support/SmartConnect/` | keys, pairing state, saved wallpaper, session logs, saved receive folder (`receive-dir`), local SMS backup (`sms-cache.json`) |
 | `~/Library/Caches/SmartConnect/app-icons/` | the phone's launcher icons |
 | `~/Library/Caches/SmartConnect/apps-cache.json` | the cached app list |
 | `~/Library/Caches/SmartConnect/clipboard/` | cached copies of images copied on the phone before going on the pasteboard |

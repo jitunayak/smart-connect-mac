@@ -140,7 +140,7 @@ flowchart LR
   IN --> FT["file_transfer<br/>(service 2 offers)"]
   FP --> W["watch clients<br/>(mirror, crosscontrol, display, …)"]
   FT -.->|"local events (service -1)"| W
-  FP --> SMS["SMS store"]
+  FP --> SMS["SMS store<br/>(+ sms-cache.json)"]
   FP --> LK["PC lock"]
   FP --> HP["Hotspot"]
   FP --> CC["helper starters:<br/>Cross Control, display, webcam"]

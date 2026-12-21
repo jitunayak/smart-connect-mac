@@ -138,6 +138,7 @@ fn watched(services: &[i64], svc: i64) -> bool {
 
 fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
     let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+    let wants_sync = |v: &serde_json::Value| v.get("sync").and_then(serde_json::Value::as_bool).unwrap_or(true);
     match s("cmd") {
         "reply" => {
             let (key, text) = (s("key"), s("text"));
@@ -210,22 +211,28 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
         }
         // SMS (svc 204, see sms.rs). Requests are fire-and-forget; data lands in `sms_state`.
         "sms_state" => crate::sms::store().lock().unwrap().snapshot().to_string(),
-        "sms_threads" | "sms_thread" | "sms_send" | "sms_mark_read" if !daemon.is_connected() => {
+        "sms_send" | "sms_mark_read" if !daemon.is_connected() => {
             json!({ "ok": false, "message": "phone not connected" }).to_string()
         }
-        // {"cmd":"sms_threads"}: (re)sync SMS from the phone; returns the cached conversation list.
+        // {"cmd":"sms_threads"}: returns the cached conversation list. Unless `"sync":false`,
+        // also starts a phone sync when connected (the local backup answers immediately).
         "sms_threads" => {
-            crate::sms::request_sync(daemon);
+            if wants_sync(&v) && daemon.is_connected() {
+                crate::sms::request_sync(daemon);
+            }
             let st = crate::sms::store().lock().unwrap();
             json!({ "ok": true, "enabled": st.enabled(), "threads": st.threads() }).to_string()
         }
         // {"cmd":"sms_thread","thread":"<address or thread key>"}: cached messages, oldest first.
+        // Unless `"sync":false` and the phone is connected, also asks it to re-send its SMS list.
         "sms_thread" => {
             let key = [s("thread"), s("number")].into_iter().find(|k| !k.is_empty()).unwrap_or_default();
             if key.is_empty() {
                 return json!({ "ok": false, "message": "sms_thread needs thread" }).to_string();
             }
-            let _ = daemon.to_phone.send((crate::sms::SERVICE_MESSAGE, crate::sms::request_messages(crate::sms::KIND_SMS)));
+            if wants_sync(&v) && daemon.is_connected() {
+                let _ = daemon.to_phone.send((crate::sms::SERVICE_MESSAGE, crate::sms::request_messages(crate::sms::KIND_SMS)));
+            }
             let st = crate::sms::store().lock().unwrap();
             json!({ "ok": true, "thread": crate::sms::thread_key(key), "messages": st.thread(key) }).to_string()
         }

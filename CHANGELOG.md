@@ -8,6 +8,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-21
+
+### Added
+
+- **Local SMS backup and instant Messages loading:** the daemon mirrors SMS messages and contact
+  names to `<state dir>/sms-cache.json` (mode 0600, atomic writes) and loads it at startup before
+  the control socket opens. The **Messages** page (window and menu-bar panel) shows the saved
+  conversations immediately after a restart or while the phone is disconnected, and its 5-second
+  refresh now reads the local cache instead of asking the phone for every SMS again. `sms_threads`
+  and `sms_thread` accept `"sync": false` for cache-only reads and still work offline; a phone sync
+  runs only on explicit Refresh, initial open, send, or the existing push updates. Sending is
+  disabled while offline.
+- macOS app: the menu-bar status icon now uses a monochrome template of the real Smart Connect
+  app mark (interlocking links) instead of the generic phone symbol, adapting to light and dark
+  menu bars like a native macOS status item. Disconnected state dims the icon subtly.
+
 ## [1.0.0] - 2026-12-21
 
 ### Added

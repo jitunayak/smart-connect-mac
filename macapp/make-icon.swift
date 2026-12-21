@@ -107,3 +107,77 @@ guard task.terminationStatus == 0 else {
     exit(task.terminationStatus)
 }
 print("wrote \(icnsURL.path)")
+
+// Menu-bar status item: a monochrome template of the same interlocking-link mark. The bright
+// strokes of the official artwork become an alpha mask on a transparent canvas, so macOS tints
+// it black in a light menu bar and white in a dark one (no tile background at 18 pt).
+guard let sourceRep = NSBitmapImageRep(data: try Data(contentsOf: sourceURL)),
+      let sourceCG = sourceRep.cgImage else {
+    FileHandle.standardError.write(Data("failed to read pixel data from \(sourceURL.path)\n".utf8))
+    exit(1)
+}
+let sw = sourceCG.width, sh = sourceCG.height
+var sourceRGBA = [UInt8](repeating: 0, count: sw * sh * 4)
+let sourceColorSpace = CGColorSpaceCreateDeviceRGB()
+let sourceContext = CGContext(data: &sourceRGBA, width: sw, height: sh, bitsPerComponent: 8,
+                              bytesPerRow: sw * 4, space: sourceColorSpace,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+sourceContext.draw(sourceCG, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+
+// The background is flat dark navy; bright logo strokes separate cleanly into coverage alpha.
+var mask = [UInt8](repeating: 0, count: sw * sh)
+var minX = sw, minY = sh, maxX = -1, maxY = -1
+for y in 0..<sh {
+    for x in 0..<sw {
+        let i = (y * sw + x) * 4
+        let brightest = max(sourceRGBA[i], max(sourceRGBA[i + 1], sourceRGBA[i + 2]))
+        let coverage = max(0.0, min(1.0, (Double(brightest) - 45.0) / 70.0))
+        let value = UInt8((coverage * 255.0).rounded())
+        mask[y * sw + x] = value
+        if value > 8 {
+            minX = min(minX, x); maxX = max(maxX, x)
+            minY = min(minY, y); maxY = max(maxY, y)
+        }
+    }
+}
+let maskProvider = CGDataProvider(data: Data(mask) as CFData)!
+let maskImage = CGImage(width: sw, height: sh, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: sw,
+                        space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0),
+                        provider: maskProvider, decode: nil, shouldInterpolate: true,
+                        intent: .defaultIntent)!
+let cropW = maxX - minX + 1, cropH = maxY - minY + 1
+let cropped = maskImage.cropping(to: CGRect(x: minX, y: minY, width: cropW, height: cropH))!
+
+func renderMenuBarIcon(px: Int) -> Data {
+    let side = CGFloat(px)
+    let glyphH = side * 17.0 / 18.0
+    let glyphW = glyphH * CGFloat(cropW) / CGFloat(cropH)
+    let drawRect = CGRect(x: (side - glyphW) / 2, y: (side - glyphH) / 2, width: glyphW, height: glyphH)
+    var gray = [UInt8](repeating: 0, count: px * px)
+    let grayContext = CGContext(data: &gray, width: px, height: px, bitsPerComponent: 8, bytesPerRow: px,
+                                space: CGColorSpaceCreateDeviceGray(),
+                                bitmapInfo: CGBitmapInfo(rawValue: 0))!
+    grayContext.interpolationQuality = .high
+    grayContext.draw(cropped, in: drawRect)
+    var rgba = [UInt8](repeating: 0, count: px * px * 4)
+    for i in 0..<(px * px) {
+        let alpha = gray[i]
+        rgba[i * 4] = alpha
+        rgba[i * 4 + 1] = alpha
+        rgba[i * 4 + 2] = alpha
+        rgba[i * 4 + 3] = alpha
+    }
+    let provider = CGDataProvider(data: Data(rgba) as CFData)!
+    let image = CGImage(width: px, height: px, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: px * 4,
+                        space: sourceColorSpace,
+                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                        provider: provider, decode: nil, shouldInterpolate: true,
+                        intent: .defaultIntent)!
+    return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+}
+
+for (name, px) in [("MenuBarIcon.png", 18), ("MenuBarIcon@2x.png", 36)] {
+    let url = URL(fileURLWithPath: "macapp/\(name)")
+    try renderMenuBarIcon(px: px).write(to: url)
+    print("wrote \(url.path)")
+}

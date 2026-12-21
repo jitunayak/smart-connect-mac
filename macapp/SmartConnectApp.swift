@@ -36,6 +36,18 @@ enum Paths {
     /// Cached phone app list (service 17 `cmd 1`), so the app grid (Streams on the Phone page
     /// and the panel) opens instantly even before the phone answers the fresh request.
     static let appsCache = cache.appendingPathComponent("apps-cache.json")
+    /// Monochrome template of the real app mark (from `AppIconSource.png`) for the menu-bar
+    /// status item. Bundled as `MenuBarIcon.png` / `MenuBarIcon@2x.png`.
+    static let menuBarIcon: NSImage = {
+        let image = (NSImage(named: "MenuBarIcon")
+            ?? Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png")
+                .flatMap { NSImage(contentsOf: $0) }
+            ?? NSImage(systemSymbolName: "link", accessibilityDescription: "Smart Connect")
+            ?? NSImage())
+        image.isTemplate = true
+        image.size = NSSize(width: 18, height: 18)
+        return image
+    }()
 }
 
 // MARK: - UNIX socket line I/O
@@ -2058,7 +2070,7 @@ final class NotificationBridge: NSObject {
         }
         // The thread row only carries a preview: read the conversation for its newest code.
         guard let key = thread["thread"] as? String,
-              let loaded = await send(["cmd": "sms_thread", "thread": key]) else { return nil }
+              let loaded = await send(["cmd": "sms_thread", "thread": key, "sync": false]) else { return nil }
         let messages = (loaded["messages"] as? [[String: Any]] ?? []).compactMap(SMSMsg.init)
         for m in messages.reversed() {
             if let code = OTPFinder.otp(in: m.body), hint == nil || code == hint { return code }
@@ -2782,7 +2794,10 @@ struct SmartConnectApp: App {
             MenuContent()
                 .environmentObject(daemon)
         } label: {
-            Image(systemName: daemon.status?.connected == true ? "iphone.radiowaves.left.and.right" : "iphone.slash")
+            Image(nsImage: Paths.menuBarIcon)
+                .renderingMode(.template)
+                .opacity(daemon.status?.connected == true ? 1 : 0.55)
+                .accessibilityLabel("Smart Connect")
         }
         .menuBarExtraStyle(.window)
     }
@@ -3251,23 +3266,26 @@ struct MenuMessagesSection: View {
                 list
             }
         }
-        .onAppear { Task { await refreshThreads() } }
+        .onAppear { Task { await refreshThreads(sync: true) } }
     }
 
     private var list: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if daemon.status?.connected != true {
-                Text("Connect the phone to load its SMS.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if threads.isEmpty {
-                Text("No conversations yet — the first sync enables Messages for this PC (the phone may ask to allow it).")
+            if daemon.status?.connected != true, !threads.isEmpty {
+                Text("Showing saved messages. Connect the phone to sync or send.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if threads.isEmpty {
+                Text(daemon.status?.connected == true
+                     ? "No conversations yet — the first sync enables Messages for this PC (the phone may ask to allow it)."
+                     : "Connect the phone to load its SMS.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(threads.prefix(8).indices, id: \.self) { i in
                     let t = threads[i]
                     Button {
                         _selected.wrappedValue = t["thread"] as? String
-                        Task { await refreshThread() }
+                        Task { await refreshThread(sync: false) }
                     } label: {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 1) {
@@ -3391,6 +3409,7 @@ struct MenuMessagesSection: View {
                 .controlSize(.small)
                 .disabled(_draft.wrappedValue.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            .disabled(daemon.status?.connected != true)
         }
     }
 
@@ -3410,22 +3429,24 @@ struct MenuMessagesSection: View {
         }
     }
 
-    private func refreshThreads() async {
-        let r = await requestJSON(["cmd": "sms_threads"])
+    private func refreshThreads(sync: Bool = false) async {
+        let r = await requestJSON(["cmd": "sms_threads", "sync": sync])
         if r["ok"] as? Bool == true {
             _threads.wrappedValue = r["threads"] as? [[String: Any]] ?? []
         }
     }
 
-    private func refreshThread() async {
+    private func refreshThread(sync: Bool = false) async {
         guard let key = selected else { return }
-        let r = await requestJSON(["cmd": "sms_thread", "thread": key])
+        let r = await requestJSON(["cmd": "sms_thread", "thread": key, "sync": sync])
         guard r["ok"] as? Bool == true else { return }
         let loaded = (r["messages"] as? [[String: Any]] ?? []).compactMap(SMSMsg.init)
         _messages.wrappedValue = loaded
         let unreadIds = loaded.filter { !$0.read && !$0.sent }.map(\.id)
-        for id in unreadIds {
-            _ = await requestJSON(["cmd": "sms_mark_read", "id": id])
+        if daemon.status?.connected == true {
+            for id in unreadIds {
+                _ = await requestJSON(["cmd": "sms_mark_read", "id": id])
+            }
         }
         if !unreadIds.isEmpty {
             _messages.wrappedValue = loaded.map { m in
@@ -3443,7 +3464,7 @@ struct MenuMessagesSection: View {
         if r["ok"] as? Bool == true {
             _draft.wrappedValue = ""
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await refreshThread()
+            await refreshThread(sync: true)
         }
     }
 
@@ -4350,7 +4371,7 @@ struct MessagesView: View {
         return f
     }()
 
-    var body: some View {
+    private var bodyLayout: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("Messages").font(.title2.bold())
@@ -4359,7 +4380,7 @@ struct MessagesView: View {
                     Text(message).font(.caption).foregroundStyle(.orange)
                 }
                 Button {
-                    Task { await refreshThreads() }
+                    Task { await refreshThreads(sync: true); await refreshThread(sync: false) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -4367,31 +4388,34 @@ struct MessagesView: View {
                 .disabled(daemon.status?.connected != true)
             }
 
-            if daemon.status?.connected != true {
-                Text("Connect the phone to load its SMS.")
+            if daemon.status?.connected != true, !threads.isEmpty {
+                Text("Showing saved messages. Connect the phone to sync or send.")
                     .font(.caption).foregroundStyle(.secondary)
-            } else {
-                HStack(alignment: .top, spacing: 0) {
-                    threadList
-                        .frame(width: 252)
-                    Divider()
-                    chatPane
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                .frame(minHeight: 340)
-                .frame(maxHeight: .infinity)
             }
+            HStack(alignment: .top, spacing: 0) {
+                threadList
+                    .frame(width: 252)
+                Divider()
+                chatPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(minHeight: 340)
+            .frame(maxHeight: .infinity)
         }
         .padding(8)
-        .onAppear { Task { await refreshThreads(); await refreshThread() } }
+        .onAppear { Task { await refreshThreads(sync: true); await refreshThread(sync: false) } }
         .onChange(of: daemon.status?.connected == true) { connected in
             guard connected else { return }
-            Task { await refreshThreads(); await refreshThread() }
+            Task { await refreshThreads(sync: true); await refreshThread(sync: false) }
         }
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             guard daemon.status?.connected == true else { return }
-            Task { await refreshThreads(); await refreshThread() }
+            Task { await refreshThreads(sync: false); await refreshThread(sync: false) }
         }
+    }
+
+    var body: some View {
+        bodyLayout
     }
 
     // MARK: conversations
@@ -4425,7 +4449,7 @@ struct MessagesView: View {
         let unread = (t["unread"] as? Int) ?? 0
         return Button {
             _selected.wrappedValue = key
-            Task { await refreshThread() }
+            Task { await refreshThread(sync: false) }
         } label: {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -4632,12 +4656,13 @@ struct MessagesView: View {
             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .padding(10)
+        .disabled(daemon.status?.connected != true)
     }
 
     // MARK: actions
 
-    private func refreshThreads() async {
-        let r = await requestJSON(["cmd": "sms_threads"])
+    private func refreshThreads(sync: Bool = false) async {
+        let r = await requestJSON(["cmd": "sms_threads", "sync": sync])
         if r["ok"] as? Bool == true {
             _threads.wrappedValue = r["threads"] as? [[String: Any]] ?? []
         } else {
@@ -4645,9 +4670,9 @@ struct MessagesView: View {
         }
     }
 
-    private func refreshThread() async {
+    private func refreshThread(sync: Bool = false) async {
         guard let key = selected else { return }
-        let r = await requestJSON(["cmd": "sms_thread", "thread": key])
+        let r = await requestJSON(["cmd": "sms_thread", "thread": key, "sync": sync])
         guard r["ok"] as? Bool == true else {
             error = r["message"] as? String
             return
@@ -4657,7 +4682,7 @@ struct MessagesView: View {
         _messages.wrappedValue = loaded
         // Opening a conversation marks its received messages as read on the phone.
         let unreadIds = loaded.filter { !$0.read && !$0.sent }.map(\.id)
-        if !unreadIds.isEmpty {
+        if daemon.status?.connected == true, !unreadIds.isEmpty {
             for id in unreadIds {
                 _ = await requestJSON(["cmd": "sms_mark_read", "id": id])
             }
@@ -4677,9 +4702,9 @@ struct MessagesView: View {
             _draft.wrappedValue = ""
             // The phone acks (cmd 5), stores and sends; give it a moment, then re-read the thread.
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            await refreshThread()
+            await refreshThread(sync: true)
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            await refreshThread()
+            await refreshThread(sync: false)
         } else {
             error = r["message"] as? String
         }

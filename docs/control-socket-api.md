@@ -130,8 +130,8 @@ for line in watch:
 | [`reply`](#reply) | JSON | yes | `ok` + `message` |
 | [`notif_mute`](#notif_mute) | JSON | no | `ok` + `muted` |
 | [`sms_state`](#sms_state) | JSON | no | SMS snapshot |
-| [`sms_threads`](#sms_threads) | JSON | yes | `ok` + `enabled` + `threads` |
-| [`sms_thread`](#sms_thread) | JSON | yes | `ok` + `thread` + `messages` |
+| [`sms_threads`](#sms_threads) | JSON | no (sync needs phone) | `ok` + `enabled` + `threads` |
+| [`sms_thread`](#sms_thread) | JSON | no (sync needs phone) | `ok` + `thread` + `messages` |
 | [`sms_send`](#sms_send) | JSON | yes | `ok` + `message` + `requestId` + `to` |
 | [`sms_mark_read`](#sms_mark_read) | JSON | yes | `ok` + `message` |
 
@@ -449,8 +449,10 @@ each notification's `pkg` in the [status object](#the-status-object).
 
 The phone's Messages service (service 204). Requests to the phone are fire-and-forget: each command
 returns what the daemon **has cached right now**, and the phone's answers fill the cache a moment
-later. Poll `sms_state` or repeat the command to see new data. The cache is kept in memory only.
-Status 🟡: implemented, untested. See [Usage](usage.md#sms).
+later. Poll `sms_state` or repeat the command to see new data. The cache is mirrored to
+`<state dir>/sms-cache.json` (messages and contact names, mode 0600) and loaded when the daemon
+starts, so the first reply after a restart already has the saved conversations. Live status flags
+are refreshed by the phone on connect. Status 🟡: implemented, untested. See [Usage](usage.md#sms).
 
 #### `sms_state`
 
@@ -473,27 +475,36 @@ The whole cache. Works without a connected phone. This reply has no `ok` field.
 
 #### `sms_threads`
 
-Starts a sync and returns the cached conversations. The sync asks for the phone number, contacts,
-and all SMS from about the last 10 days. If Messages isn't enabled for this PC yet, the daemon first
-sends the "PC ready" message that enables it, and syncs again once the phone reports `enabled:true`.
+Returns the cached conversations, newest first, and — unless `"sync": false` — starts a sync when
+the phone is connected. The sync asks for the phone number, contacts, and all SMS from about the
+last 10 days. If Messages isn't enabled for this PC yet, the daemon first sends the "PC ready"
+message that enables it, and syncs again once the phone reports `enabled:true`. Works without a
+connected phone, returning the local backup.
 
 ```
-→ {"cmd":"sms_threads"}
+→ {"cmd":"sms_threads","sync":false}
 ← {"enabled":true,"ok":true,"threads":[{"address":"+15555550123","count":12,"last_body":"See you at 6","last_date":1761000000000,"name":"Alex","thread":"5555550123","unread":1}]}
 ```
 
+| Request field | Type | Meaning |
+|---|---|---|
+| `sync` | boolean, optional, default `true` | `false` reads the local cache only and sends nothing to the phone. |
+
 #### `sms_thread`
 
-Returns one conversation's cached messages, oldest first, and asks the phone to re-send its SMS list.
+Returns one conversation's cached messages, oldest first, and — unless `"sync": false` and the
+phone is connected — asks the phone to re-send its SMS list. Works without a connected phone,
+returning the local backup.
 
 ```
-→ {"cmd":"sms_thread","thread":"5555550123"}
+→ {"cmd":"sms_thread","thread":"5555550123","sync":false}
 ← {"messages":[{"id":1201,"kind":1,"message_type":1,"from":"+15555550123","to":["<own number>"],"body":"See you at 6","date":1761000000000,"read":false,"sub_id":1}],"ok":true,"thread":"5555550123"}
 ```
 
 | Request field | Type | Meaning |
 |---|---|---|
 | `thread` or `number` | string, one required | A thread key from `sms_threads`, or a phone number or sender name. Normalised to a thread key; the reply's `thread` shows the result. |
+| `sync` | boolean, optional, default `true` | `false` reads the local cache only and sends nothing to the phone. |
 
 #### `sms_send`
 
@@ -606,7 +617,7 @@ Message (in `messages`):
 | `message` | Commands | Cause |
 |---|---|---|
 | `unknown command "<x>"` | any | Unknown word, unknown `cmd`, or a JSON line without `cmd` (`<x>` is empty then). |
-| `phone not connected` | `send`, `reply`, `sms_threads`, `sms_thread`, `sms_send`, `sms_mark_read` | No phone session. |
+| `phone not connected` | `send`, `reply`, `sms_send`, `sms_mark_read` | No phone session. |
 | `not connected` | `disconnect` | No phone session. |
 | `send needs service and data` | `send` | `service` missing or not an integer, or `data` missing. |
 | `empty reply` | `reply` | `key` missing or `text` blank. |

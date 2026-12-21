@@ -314,9 +314,14 @@ the GTK app has no UI yet. Needs enabling on the phone (sent automatically on th
 
 **macOS app:** the main window's *Messages* page lists the phone's SMS conversations (contact name
 when the phone sent them, last message, unread counts), shows one conversation with received/sent
-bubbles, marks its messages read when you open it, re-syncs every few seconds while the phone is
-connected, and sends a reply from the text field. Opening the page also enables Messages for this
-PC (the phone may show an allow prompt). One-time codes are one tap away: the newest received OTP
+bubbles, marks its messages read when you open it, refreshes from the local backup every few seconds
+while the phone is connected, and sends a reply from the text field. The daemon saves messages and
+contact names to `<state dir>/sms-cache.json` on every phone update and loads them at startup, so
+the list opens immediately after a restart and stays browsable while the phone is disconnected
+(sending is disabled offline). The Refresh button starts a phone sync; the periodic 5-second
+refresh only reads the local cache, so it does not re-request every SMS from the phone. Opening the
+page also enables Messages for this PC (the phone may show an allow prompt). One-time codes are one
+tap away: the newest received OTP
 shows a **Copy code** banner above the conversation, and any message carrying a code gets a small
 chip next to the timestamp that copies just the digits (turns into a green **Copied**). Code
 detection needs the keyword (`otp`, `code`, `pin`, `passcode`, `password`) within a short distance
@@ -333,14 +338,17 @@ There is also a CLI path. Use the control socket commands `sms_threads`, `sms_th
 S=$XDG_RUNTIME_DIR/smartconnectd.sock
 echo '{"cmd":"sms_threads"}' | socat - UNIX-CONNECT:$S      # starts a sync, returns what is cached
 sleep 5
-echo '{"cmd":"sms_threads"}' | socat - UNIX-CONNECT:$S      # conversations, newest first
+echo '{"cmd":"sms_threads","sync":false}' | socat - UNIX-CONNECT:$S  # cache only, no phone traffic
 echo '{"cmd":"sms_send","number":"+15555550123","text":"On my way"}' | socat - UNIX-CONNECT:$S
 ```
 
 The phone only answers once Messages is enabled for this PC. The first sync sends the "PC ready"
 message, which enables it once the phone allows it; Smart Connect also needs SMS permission on the
-phone. `sms_state` shows the phone's answer in `usable` (`enabled`, `granted`). Messages are kept in
-memory only and cover what the phone sends, about the last 10 days.
+phone. `sms_state` shows the phone's answer in `usable` (`enabled`, `granted`). Messages cover what
+the phone sends, about the last 10 days, and the local backup is kept in `<state dir>/sms-cache.json`
+(macOS: `~/Library/Application Support/SmartConnect/sms-cache.json`) so conversations are available
+immediately after a daemon restart and while the phone is offline. `sms_threads` and `sms_thread`
+accept `"sync":false` to read the backup without asking the phone.
 
 ## Screen mirroring
 
@@ -1203,7 +1211,7 @@ Read by `smartconnectd`. The helpers it starts inherit its environment, so their
 
 | Path | Contents |
 |---|---|
-| `~/.local/share/smartconnect-linux/` | State (mode 0700): `identity.json`, `cert.pem`, `key.pem`, `paired.json`, `pairing-qr.svg`, `phone-endpoints.json`, `notif-mute.json`, `screencast-token`, `receive-dir` (the saved receive-folder path), and `sessions/` with `--session-log`. See [Security](security.md#data-on-disk). |
+| `~/.local/share/smartconnect-linux/` | State (mode 0700): `identity.json`, `cert.pem`, `key.pem`, `paired.json`, `pairing-qr.svg`, `phone-endpoints.json`, `notif-mute.json`, `screencast-token`, `receive-dir` (the saved receive-folder path), `sms-cache.json` (local SMS backup), and `sessions/` with `--session-log`. On macOS the same files are under `~/Library/Application Support/SmartConnect/`. See [Security](security.md#data-on-disk). |
 | `~/.config/smartconnect-linux/display.json` | Phone-as-display settings, shared by the GTK app, the Noctalia plugin and `smartconnect-display`. |
 | `~/.config/smartconnect-linux/gui.json` | GTK app preferences. |
 | `$XDG_RUNTIME_DIR/smartconnectd.sock` | Daemon control socket. |

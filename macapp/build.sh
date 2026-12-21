@@ -13,7 +13,7 @@ cd "$ROOT"
 
 APP_NAME="SmartConnect"
 BUNDLE_ID="app.smartconnect.mac"
-VERSION="1.0.0"
+VERSION="1.1.0"
 BUILD_DIR="$ROOT/build"
 APP="$BUILD_DIR/$APP_NAME.app"
 TARGET="arm64-apple-macosx13.0"
@@ -70,6 +70,7 @@ cp "$BUILD_DIR/smartconnect-mac-helper" "$APP/Contents/MacOS/smartconnect-mac-he
 chmod +x "$APP/Contents/MacOS/"*
 cp macapp/Info.plist "$APP/Contents/Info.plist"
 cp macapp/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp macapp/MenuBarIcon.png macapp/MenuBarIcon@2x.png "$APP/Contents/Resources/"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 cp "$BUILD_DIR/$APPEX_NAME" "$APPEX/Contents/MacOS/$APPEX_NAME"
