@@ -3,8 +3,9 @@
 Design log for this repository: one line per note. See [CLAUDE.md](../CLAUDE.md) for the doc rules.
 
 - [file-transfer.md](file-transfer.md) — service 2 fex send/receive: phone→PC receive and clipboard clips, PC→phone sender server, the inner `cmd: 1` fix that made Finder Share / `send_files` work on a phone.
-- [update-prompt-and-panel.md](update-prompt-and-panel.md) — macOS update prompt as a real app-modal window (fresh GitHub check, Download and Install, retry/cancel) and the menu-bar quick-action icon contrast fix.
+- [update-prompt-and-panel.md](update-prompt-and-panel.md) — macOS update prompt as a non-blocking floating window (fresh GitHub check, Download and Install, retry/cancel) and the menu-bar quick-action icon contrast fix.
 - [sms-local-cache.md](sms-local-cache.md) — persistent SMS/contact backup (`sms-cache.json`), offline/cache-only SMS reads and lighter Messages polling.
 - [menu-bar-icon.md](menu-bar-icon.md) — monochrome template menu-bar icon derived from the real app mark (`MenuBarIcon.png`).
 - [gallery.md](gallery.md) — phone photo gallery over service 168/NFS: pinned mutual TLS, gallery procedures, cache/privacy, macOS grid with multi-select and Finder drag promises.
 - [ui-home-glass.md](ui-home-glass.md) — macOS bento Home dashboard with expandable App streaming / Gallery / Send files / Notifications tiles, Liquid Glass on macOS 26+ with material fallback, responsive narrow layout.
+- [macos-arch-builds.md](macos-arch-builds.md) — separate Apple Silicon and Intel macOS builds, per-architecture DMGs, and the updater selecting the matching release asset.

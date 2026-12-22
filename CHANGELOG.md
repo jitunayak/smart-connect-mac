@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The README's
 [feature matrix](README.md#feature-status) shows what is verified on a real phone.
 
+## [2.1.0] - 2026-12-22
+
+### Fixed
+
+- macOS app: **Download and Install** in the update prompt window now runs the download/install
+  task instead of staying on “Downloading …” (the prompt no longer uses a nested
+  `NSApp.runModal` loop that stalled Swift concurrency MainActor work).
+- macOS app: **Gallery** grid cells keep a fixed square shape with thumbnails clipped inside them,
+  so mixed portrait and landscape photos no longer overlap each other or the next row.
+
+### Added
+
+- macOS: **Intel Mac support** — releases now ship separate **Apple Silicon (`arm64`)** and
+  **Intel (`x86_64`)** disk images. `macapp/build.sh` builds each architecture natively into
+  `build/<arch>/` (menu-bar app, Swift helper, Share extension, `smartconnectd` and, when
+  GStreamer is available, `smartconnect-webcam`) and `--dmg` packages
+  `dist/SmartConnect-<version>-<arch>.dmg`. The in-app updater picks the image that matches the
+  architecture of the running copy.
+
+### Changed
+
+- macOS: the **App streaming** icons are larger — the Home bento tile scales them to fill the
+  available space (up to 62 pt), and the expanded app grid uses bigger cells too. The app grid
+  labels show just the app name (no “· work” suffix).
+
 ## [2.0.0] - 2026-12-22
 
 ### Fixed

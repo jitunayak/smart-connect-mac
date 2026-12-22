@@ -134,16 +134,25 @@ None of these replace a test against a real phone: say in the PR what you tried 
   checkout and editing the QML is enough. Reload the plugin to pick up changes. Its helpers are
   found on `PATH`; point its two binary settings at your build directory to test a build you
   haven't installed.
-- **macOS app**: `./macapp/build.sh` builds the whole bundle (`--run` starts it, `--install` copies
-  it to /Applications). There is no Swift test target — the single-file app (`macapp/`
-  `SmartConnectApp.swift`) is compiled with `swiftc`, and the WebRTC answer path is exercised on a
-  device instead: `SmartConnect.app --webrtc-sdp-harness` opens a test window that replays the
-  phone's newest offer through SDP-plan variants (see
+- **macOS app**: `./macapp/build.sh` builds separate native apps for Apple Silicon and Intel into
+  `build/arm64/SmartConnect.app` and `build/x86_64/SmartConnect.app`; `--arch arm64` or
+  `--arch x86_64` builds one, `--dmg` packages `dist/SmartConnect-<version>-<arch>.dmg`, and
+  `--run` / `--install` build and use the host architecture. It compiles the Swift helper,
+  menu-bar app and Share extension for `arm64-apple-macosx13.0` or `x86_64-apple-macosx13.0` and
+  builds `smartconnectd` for `aarch64-apple-darwin` or `x86_64-apple-darwin` (adding missing Rust
+  targets through `rustup` when available). There is no Swift test target — the single-file app
+  (`macapp/` `SmartConnectApp.swift`) is compiled with `swiftc`, and the WebRTC answer path is
+  exercised on a device instead: `SmartConnect.app --webrtc-sdp-harness` opens a test window that
+  replays the phone's newest offer through SDP-plan variants (see
   [app-streaming.md](protocol/app-streaming.md#debug-tools-macos)); exact wire traffic, including
   every signalled SDP, is logged to
   `~/Library/Application Support/SmartConnect/sessions/*.jsonl` with `--session-log` on. Watch
   for the Swift-import byte order of `INADDR_LOOPBACK` when writing POSIX socket code: binding
   `in_addr(s_addr: INADDR_LOOPBACK)` fails with errno 49; use `inet_addr("127.0.0.1")`.
+  To publish macOS builds, bump `VERSION` plus the app/daemon/Share plists and Cargo versions,
+  run `./macapp/build.sh --arch all --dmg`, tag the release, and upload both
+  `dist/SmartConnect-<version>-arm64.dmg` and `dist/SmartConnect-<version>-x86_64.dmg`
+  (Apple Silicon first). The in-app updater picks the image matching its architecture.
 
 ## How helpers implement services
 

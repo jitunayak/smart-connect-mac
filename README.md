@@ -76,8 +76,10 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 <details open>
 <summary><h2>Install</h2></summary>
 
-1. Download **`SmartConnect-2.0.0.dmg`** from the
-   [v2.0.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.0.0).
+1. Download the disk image for your Mac from the
+   [v2.1.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.1.0):
+   - **Apple Silicon (`arm64`)**: `SmartConnect-2.1.0-arm64.dmg`
+   - **Intel (`x86_64`)**: `SmartConnect-2.1.0-x86_64.dmg`
 2. Open the disk image and drag **SmartConnect** into **Applications**.
 3. Launch it. It has no Dock icon by default and lives in the **menu bar** (click the Smart Connect
    menu-bar icon to open the panel, or *Open* to show the main window).
@@ -88,7 +90,7 @@ Allow **Bluetooth** too if you want the phone to be woken while Smart Connect is
 > **Gatekeeper note.** The app is ad-hoc signed, not notarised. If macOS refuses the first launch,
 > right-click the app → **Open**, or run
 > `xattr -d com.apple.quarantine /Applications/SmartConnect.app`.
-> Requires macOS 13.0 or newer on Apple Silicon.
+> Requires macOS 13.0 or newer. Pick the **Apple Silicon (`arm64`)** or **Intel (`x86_64`)** build.
 
 </details>
 
@@ -120,7 +122,8 @@ Key: ✅ verified on a real phone · 🟡 implemented, not verified on a device 
 macOS
 
 Tested with a **motorola edge 70** running the stock Smart Connect app, over LAN, on macOS 13 or
-newer (Apple Silicon). Other phones and app versions may behave differently. The macOS port shares
+newer (Apple Silicon). Releases also include a native Intel (`x86_64`) build; other phones and app
+versions may behave differently. The macOS port shares
 its protocol work with the Linux project, so details on each service live in the
 [protocol notes](docs/protocol/README.md).
 
@@ -280,16 +283,17 @@ The Settings page has:
 - **Updates** — *This copy* (the running version), the state of the project's GitHub releases, a
   **Check for Updates** button and a link to the release page. Every check is fresh (no
   `URLCache` and `Cache-Control: no-cache`); one silent check runs a few seconds after launch, and
-  a tag newer than the copy you run pops up a modal **update prompt** with the release title,
-  version detail, notes and asset size plus **Download and Install**, **View Release** and
-  **Later** (the same modal appears from **Check for Updates** and `--self-test-update`). Failures
-  say what happened (offline, rate-limited, no release published). **Download and Install** updates
-  in place: the release's disk image is fetched with progress and a **Cancel**, then `update.sh`
+  a tag newer than the copy you run pops up a floating **update prompt** window with the release
+  title, version detail, notes and asset size plus **Download and Install**, **View Release** and
+  **Later** (the same prompt appears from **Check for Updates** and `--self-test-update`). Failures
+  say what happened (offline, rate-limited, no release published). **Download and Install** picks
+  the disk image matching this Mac's architecture (`-arm64` or `-x86_64`), fetches it with progress
+  and a **Cancel**, then `update.sh`
   in the state folder waits for the running copy to exit, mounts the image, stages the new bundle
   beside the old one, swaps it in, drops the download's quarantine and starts the new version — an
   administrator prompt appears only where the folder you installed into isn't yours to write, and
   everything is logged to `update.log` (a failure after the window is gone comes back as a
-  notification, not silently). A failure in the modal shows the error with **Try Again**;
+  notification, not silently). A failure in the prompt shows the error with **Try Again**;
   Settings and pairing state live in the state folder, so they survive the switch. **View
   Release** is the manual way: the release page opens in your browser (dmg, `brew`, a fresh
   [build](#build-from-source)).
@@ -337,20 +341,28 @@ cd smart-connect-mac
 ./macapp/build.sh --install     # builds the daemon + helper + app, copies to /Applications, launches
 ```
 
-`build.sh` builds the Rust daemon in release mode, compiles the Swift helper and the menu-bar app,
-assembles `build/SmartConnect.app`, ad-hoc signs it and (with `--install`) copies it into
-`/Applications`. `--run` launches a local build without installing; with no argument it just builds
-`build/SmartConnect.app`.
+`build.sh` builds separate native apps for Apple Silicon and Intel into
+`build/arm64/SmartConnect.app` and `build/x86_64/SmartConnect.app`: the Rust daemon is built for
+`aarch64-apple-darwin` / `x86_64-apple-darwin`, the Swift helper, menu-bar app and Share extension
+are compiled for `arm64-apple-macosx13.0` / `x86_64-apple-macosx13.0`, and each bundle is ad-hoc
+signed. `--arch arm64` or `--arch x86_64` builds one architecture, `--dmg` packages
+`dist/SmartConnect-<version>-<arch>.dmg`, and `--run` / `--install` build and use this Mac's
+architecture (with `--install` copying it to `/Applications`).
 
 **Requirements**
 
-- macOS 13.0 or newer on Apple Silicon (the app targets `arm64-apple-macosx13.0`).
+- macOS 13.0 or newer, on Apple Silicon or Intel. Separate builds target
+  `arm64-apple-macosx13.0` and `x86_64-apple-macosx13.0`.
 - Xcode **Command Line Tools** (for `swiftc`).
-- A **Rust** toolchain (from <https://rustup.rs>) with `cargo` on `PATH`.
+- A **Rust** toolchain (from <https://rustup.rs>) with `cargo` on `PATH` and the
+  `aarch64-apple-darwin` and/or `x86_64-apple-darwin` targets (`build.sh` adds missing targets with
+  `rustup` when available).
 - For the webcam: **GStreamer** (`brew install gstreamer libnice-gstreamer`) and **OBS Studio**
   (`brew install --cask obs`; start its virtual camera once so macOS enables the camera extension).
   Without GStreamer, `build.sh` builds the app without the webcam helper; tapping Webcam on the
-  phone then shows the phone's "install the PC camera driver" message.
+  phone then shows the phone's "install the PC camera driver" message. Each architecture's build
+  includes the webcam helper when GStreamer development libraries for that architecture are
+  available; otherwise that build omits it.
 - Same Wi-Fi network and subnet as the phone; inbound TCP 52020 and mDNS (UDP 5353) reachable on the
   Mac. macOS must be allowed to grant **Local Network** and **Bluetooth** access.
 
@@ -361,7 +373,7 @@ assembles `build/SmartConnect.app`, ad-hoc signs it and (with `--install`) copie
 <summary><h2>Requirements</h2></summary>
 
 - A Motorola phone with the **Smart Connect** app, on the same Wi-Fi network and subnet as the Mac.
-- macOS 13.0 or newer, Apple Silicon.
+- macOS 13.0 or newer, on Apple Silicon or Intel (separate native builds).
 - Local Network permission (discovery/connection use mDNS and a LAN TCP port). Bluetooth permission
   if you want the Bluetooth LE wake.
 

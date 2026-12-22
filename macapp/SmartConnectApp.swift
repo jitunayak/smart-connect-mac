@@ -2585,7 +2585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // until a call is ringing or ongoing).
         CallMenuBarController.shared.start()
         // A fresh check against GitHub's releases runs shortly after launch; a newer release
-        // opens the modal update prompt (same check the Updates page re-runs by hand).
+        // opens the update prompt (same check the Updates page re-runs by hand).
         UpdateChecker.shared.checkOnLaunch()
         // Dev switch: `open -a SmartConnect --args --self-test-update` offers this very build as
         // a release (its own disk image), to exercise the download → replace → restart path
@@ -3324,7 +3324,7 @@ private struct StreamAppGridCell: View {
                         .foregroundStyle(.secondary)
                         .frame(width: iconSize, height: iconSize)
                 }
-                Text(app.work ? "\(app.name) · work" : app.name)
+                Text(app.name)
                     .font(.caption2)
                     .multilineTextAlignment(.center)
                     .lineLimit(twoLineName ? 2 : 1)
@@ -3335,7 +3335,7 @@ private struct StreamAppGridCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(app.work ? "\(app.name) · work — \(app.pkg)" : "\(app.name) — \(app.pkg)")
+        .help("\(app.name) — \(app.pkg)")
     }
 }
 
@@ -4048,10 +4048,19 @@ private struct HomeDashboard: View {
                     }
                     .opacity(connected ? 0.95 : 0.55)
                 } else {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                        ForEach(Array(host.apps.prefix(12)), id: \.key) { app in
-                            StreamHostTileIcon(app: app)
+                    GeometryReader { geo in
+                        let spacing: CGFloat = 10
+                        let cols: CGFloat = 4
+                        let fitW = (geo.size.width - spacing * (cols - 1)) / cols
+                        let fitH = (geo.size.height - spacing * 2) / 3
+                        let iconSize = max(min(fitW, fitH, 62), 1)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: Int(cols)),
+                                  spacing: spacing) {
+                            ForEach(Array(host.apps.prefix(12)), id: \.key) { app in
+                                StreamHostTileIcon(app: app, size: iconSize)
+                            }
                         }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     }
                 }
             }
@@ -4226,6 +4235,7 @@ private struct HomeDashboard: View {
 /// One app icon in the App streaming tile's preview grid.
 private struct StreamHostTileIcon: View {
     let app: StreamHost.StreamApp
+    let size: CGFloat
 
     var body: some View {
         Group {
@@ -4234,14 +4244,16 @@ private struct StreamHostTileIcon: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
             } else {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
                     .fill(Color.primary.opacity(0.08))
-                    .overlay(Image(systemName: "app").font(.caption).foregroundStyle(.secondary))
+                    .overlay(Image(systemName: "app")
+                        .font(.system(size: size * 0.34))
+                        .foregroundStyle(.secondary))
             }
         }
-        .frame(width: 42, height: 42)
+        .frame(width: size, height: size)
         .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
         .help(app.name)
     }
@@ -4253,17 +4265,23 @@ private struct HomeThumbView: View {
     let isVideo: Bool
 
     var body: some View {
-        ZStack {
-            Color.primary.opacity(0.06)
-            if let path, let image = NSImage(contentsOfFile: path) {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-            } else {
-                Image(systemName: isVideo ? "video" : "photo")
-                    .font(.caption)
-                    .foregroundStyle(.secondary.opacity(0.7))
+        GeometryReader { geo in
+            ZStack {
+                Color.primary.opacity(0.06)
+                if let path, let image = NSImage(contentsOfFile: path) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else {
+                    Image(systemName: isVideo ? "video" : "photo")
+                        .font(.caption)
+                        .foregroundStyle(.secondary.opacity(0.7))
+                }
             }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
     }
 }
@@ -4848,7 +4866,7 @@ struct StreamsContent: View {
                          : "Connect the phone to load its apps.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    StreamAppSections(apps: filtered, cellMin: 84, twoLineName: true) { app in
+                    StreamAppSections(apps: filtered, cellMin: 112, twoLineName: true) { app in
                         host.startApp(app)
                     }
                 }
@@ -6564,47 +6582,54 @@ private struct GalleryCell: View {
     private var image: NSImage? { _image.wrappedValue }
 
     var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            Color.secondary.opacity(0.12)
-            if let image {
-                Image(nsImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if failed {
-                Image(systemName: item.isVideo ? "video.slash" : "photo")
-                    .font(.title3)
-                    .foregroundStyle(.secondary.opacity(0.7))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ProgressView().controlSize(.small)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                GeometryReader { geo in
+                    ZStack(alignment: .bottomLeading) {
+                        Color.secondary.opacity(0.12)
+                        if let image {
+                            Image(nsImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                        } else if failed {
+                            Image(systemName: item.isVideo ? "video.slash" : "photo")
+                                .font(.title3)
+                                .foregroundStyle(.secondary.opacity(0.7))
+                                .frame(width: geo.size.width, height: geo.size.height)
+                        } else {
+                            ProgressView().controlSize(.small)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                        }
 
-            LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
-                .opacity(image == nil ? 0 : 1)
+                        LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
+                            .opacity(image == nil ? 0 : 1)
 
-            HStack(spacing: 4) {
-                if item.isVideo {
-                    Label("Video", systemImage: "play.fill")
-                } else if item.live {
-                    Label("Live", systemImage: "livephoto")
-                }
-                if item.icloud {
-                    Image(systemName: "icloud")
+                        HStack(spacing: 4) {
+                            if item.isVideo {
+                                Label("Video", systemImage: "play.fill")
+                            } else if item.live {
+                                Label("Live", systemImage: "livephoto")
+                            }
+                            if item.icloud {
+                                Image(systemName: "icloud")
+                            }
+                        }
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(.black.opacity(0.48)))
+                        .padding(6)
+                        .opacity(image == nil ? 0 : 1)
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
                 }
             }
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(.black.opacity(0.48)))
-            .padding(6)
-            .opacity(image == nil ? 0 : 1)
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .frame(maxWidth: .infinity)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.08),
                           lineWidth: isSelected ? 3 : 1))
@@ -6872,7 +6897,7 @@ private struct GalleryPreviewView: View {
 
 /// Looks for a newer build of this project among its GitHub releases. One fresh check runs a
 /// few seconds after launch and every check bypasses URL caching, so a just-published release
-/// is seen immediately. A newer release opens an app-modal prompt with **Download and Install**
+/// is seen immediately. A newer release opens a floating prompt window with **Download and Install**
 /// (fetch the release's disk image, replace this bundle and restart), **View Release** and
 /// **Later**; Settings ✓ *Updates* shows the same state and can also update in place — see
 /// `install` below.
@@ -6888,8 +6913,9 @@ final class UpdateChecker: ObservableObject {
     static let releasePage = "https://github.com/jitunayak/smart-connect-mac/releases/latest"
     private static let updateDirName = "smartconnect-update"
 
-    /// The file the release ships to install from: currently `SmartConnect-<tag>.dmg`, chosen from
-    /// the release's assets (first disk image, else the first asset at all).
+    /// The disk image the release ships to install from: releases carry one image per
+    /// architecture (`SmartConnect-<tag>-arm64.dmg`, `SmartConnect-<tag>-x86_64.dmg`), and this
+    /// copy picks the one matching the architecture it was built for.
     struct Asset: Equatable {
         var url: String
         var name: String
@@ -6935,6 +6961,18 @@ final class UpdateChecker: ObservableObject {
 
     /// From the bundle the build stamps (`Info.plist`, `CFBundleShortVersionString`).
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0" }
+
+    /// The architecture of this copy. Release assets are named with the same suffix; a universal
+    /// build (or an old generic image) falls back to the first non-architecture-specific image.
+    static let updateArchitecture: String = {
+        #if arch(arm64)
+        return "arm64"
+        #elseif arch(x86_64)
+        return "x86_64"
+        #else
+        return "universal"
+        #endif
+    }()
 
     /// Is a newer release known? `phase` is only `.available` after a tag compared newer.
     var available: Bool { phase == .available }
@@ -6984,7 +7022,7 @@ final class UpdateChecker: ObservableObject {
     }()
 
     /// The launch-time check: scheduled once, a few seconds in. Both this and the Settings
-    /// button run a fresh check; a newer release opens the modal prompt.
+    /// button run a fresh check; a newer release opens the update prompt.
     func checkOnLaunch() {
         guard !launchScheduled else { return }
         launchScheduled = true
@@ -6994,7 +7032,7 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    /// What Settings calls: a fresh check on demand (and a newer release opens the same modal).
+    /// What Settings calls: a fresh check on demand (and a newer release opens the same prompt).
     func check() async {
         await run()
     }
@@ -7020,7 +7058,7 @@ final class UpdateChecker: ObservableObject {
         }
     }
 
-    /// Published date for the modal, in the same format as `status`.
+    /// Published date for the prompt, in the same format as `status`.
     var publishedText: String? {
         guard let release, let at = release.published.flatMap({ Self.iso.date(from: $0) }) else {
             return nil
@@ -7048,15 +7086,24 @@ final class UpdateChecker: ObservableObject {
         var content_type: String?
     }
 
-    /// The disk image to install from: releases ship `SmartConnect-<tag>.dmg`, so a `.dmg` asset
-    /// wins outright, and any other first asset stands in if the naming ever changes. An asset-less
-    /// release (a source-only tag) leaves `asset` nil: the download button disappears and only the
-    /// release page is offered.
+    /// The disk image to install from. Architecture-specific releases are preferred over a
+    /// universal image and over a generic `.dmg`; an image built for the other architecture is
+    /// never selected. An asset-less release (a source-only tag) leaves `asset` nil: the download
+    /// button disappears and only the release page is offered.
     private static func asset(from assets: [AssetPayload]?) -> Asset? {
         let list = assets ?? []
-        let image = list.first { $0.name.lowercased().hasSuffix(".dmg") }
-            ?? list.first { $0.content_type == "application/x-apple-diskimage" }
-            ?? list.first
+        let images = list.filter {
+            $0.name.lowercased().hasSuffix(".dmg")
+                || $0.content_type == "application/x-apple-diskimage"
+        }
+        let suffix = "-\(updateArchitecture).dmg"
+        let generic = images.first { image in
+            let name = image.name.lowercased()
+            return !name.contains("-arm64") && !name.contains("-x86_64")
+        }
+        let image = images.first { $0.name.lowercased().hasSuffix(suffix) }
+            ?? images.first { $0.name.lowercased().contains("-universal") }
+            ?? generic
         guard let image else { return nil }
         return Asset(url: image.browser_download_url, name: image.name, size: image.size ?? 0)
     }
@@ -7334,7 +7381,7 @@ final class UpdateChecker: ObservableObject {
         selfTest = true
         Task {
             let dmg = FileManager.default.temporaryDirectory
-                .appendingPathComponent("SmartConnect-\(Self.version)-selftest.dmg")
+                .appendingPathComponent("SmartConnect-\(Self.version)-\(Self.updateArchitecture)-selftest.dmg")
             do { try? FileManager.default.removeItem(at: dmg) } // hdiutil refuses to overwrite
             guard await Self.run("/usr/bin/hdiutil",
                                  ["create", "-volname", "SmartConnect",
@@ -7393,15 +7440,16 @@ final class UpdateChecker: ObservableObject {
     }
 }
 
-/// Owns the app-modal dialog that announces a newer GitHub release. The dialog lives in its own
+/// Owns the app-level dialog that announces a newer GitHub release. The dialog lives in its own
 /// small window so it appears even when the main window is closed (SmartConnect is a menu-bar
-/// app), is app-modal while open, and keeps showing download progress / failures until the app
-/// hands itself over to `update.sh` and quits.
+/// app), floats above the main window, and keeps showing download progress / failures until the
+/// app hands itself over to `update.sh` and quits. It is deliberately non-blocking: a nested
+/// `NSApp.runModal` loop stops Swift concurrency MainActor work, so the download task would never
+/// start while the prompt is open.
 @MainActor
 final class UpdatePromptController: NSObject, NSWindowDelegate {
     static let shared = UpdatePromptController()
     private var window: NSWindow?
-    private var runningModal = false
 
     func present() {
         if let window, window.isVisible {
@@ -7422,26 +7470,11 @@ final class UpdatePromptController: NSObject, NSWindowDelegate {
         self.window = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        if !runningModal {
-            runningModal = true
-            // Start the modal session once the caller returns: a launch check must not block
-            // the rest of startup while the prompt is on screen.
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let window = self.window, window.isVisible else {
-                    self?.runningModal = false
-                    return
-                }
-                _ = NSApp.runModal(for: window)
-                self.runningModal = false
-            }
-        }
     }
 
-    /// The modal's Later / View Release path, and the red close button.
+    /// The prompt's Later / View Release path, and the red close button.
     func dismiss() {
-        guard let window else { return }
-        if runningModal { NSApp.stopModal() }
-        window.close()
+        window?.close()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -7459,12 +7492,11 @@ final class UpdatePromptController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if UpdateChecker.shared.installFailed { UpdateChecker.shared.retryInstall() }
-        if runningModal { NSApp.stopModal() }
         window = nil
     }
 }
 
-/// Content of the app-modal update prompt: release name, version comparison, disk-image size,
+/// Content of the update prompt window: release name, version comparison, disk-image size,
 /// download/install progress with Cancel, or the failure with Try Again / View Release.
 struct UpdatePromptView: View {
     @ObservedObject private var updates = UpdateChecker.shared
@@ -7754,7 +7786,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Text("Checks the project's GitHub releases fresh (bypassing cached responses) a few seconds after launch and whenever you press the button; a newer version opens a modal with **Download and Install**, **View Release** and **Later**. *Download and Install* fetches the release's disk image, replaces this copy with it and starts the new one — the app restarts, your settings and pairing state stay in the state folder. A release ships without an image (or you prefer your own way), *View release* opens the page in your browser.")
+                Text("Checks the project's GitHub releases fresh (bypassing cached responses) a few seconds after launch and whenever you press the button; a newer version opens an update prompt with **Download and Install**, **View Release** and **Later**. *Download and Install* fetches the release's disk image, replaces this copy with it and starts the new one — the app restarts, your settings and pairing state stay in the state folder. A release ships without an image (or you prefer your own way), *View release* opens the page in your browser.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

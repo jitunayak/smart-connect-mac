@@ -15,7 +15,9 @@
 - **macOS app:** a **Gallery** page in the main window's rail (and a **Gallery** row in the menu-bar
   panel) shows an adaptive thumbnail grid with All / Photos / Videos filters, Live/iCloud/video
   badges, refresh, offline/stale cache behaviour and a full-res preview sheet for photos plus
-  download-and-open playback for videos. Items can be saved individually or in a batch.
+  download-and-open playback for videos. Items can be saved individually or in a batch. Grid cells
+  use a fixed square geometry with aspect-fill thumbnails clipped to that square, so portrait and
+  landscape photos share the same row height and never overlap neighbouring cells.
 - **Selection and Finder drag:** click selects, ⌘-click toggles, Shift-click selects a range,
   **Select All** selects the visible filter, **Esc** clears. Dragging any selected tile starts an
   AppKit `NSDraggingSession` of `NSFilePromiseProvider`s, so Finder receives the real sanitised
@@ -84,6 +86,10 @@ sequenceDiagram
   logs, while keeping the original display name for Finder and Save.
 - File promises make Finder drags instant for the user and avoid downloading full-resolution media
   unless it is actually dropped, while multi-select makes bulk saving and dragging practical.
+- An adaptive `LazyVGrid` whose cells sized themselves from their image content let mixed portrait
+  and landscape thumbnails spill into adjacent rows. A `Color.clear` square (`aspectRatio(1)`) as
+  the cell's layout anchor, with the image drawn inside a `GeometryReader` and clipped to those
+  bounds, keeps every cell exactly square regardless of photo orientation.
 
 ## Verified
 

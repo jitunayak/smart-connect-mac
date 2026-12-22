@@ -6,7 +6,8 @@
   **Gallery**, **Send files** and **Notifications**. Clicking a tile expands it in place; the
   expanded pane has a glass **Home** back button and responds to **Esc**.
 - Each tile shows live preview data:
-  - App streaming: up to 12 phone app icons from the cached/fresh list.
+  - App streaming: up to 12 phone app icons from the cached/fresh list, scaled to fill the tile
+    (up to 62 pt).
   - Gallery: a 2×2 mosaic of the newest thumbnails (requested lazily through `GalleryStore`).
   - Send files: a drop hint; the expanded view is a drag-and-drop target plus **Choose files…** and
     the recently received files.
