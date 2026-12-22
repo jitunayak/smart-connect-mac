@@ -10,6 +10,9 @@ smart-connect-mac makes a Mac show up in Motorola's **Smart Connect** phone app 
 Windows PC. The phone runs the stock, unmodified app: no root, no extra app, no developer options.
 Pair once by scanning a QR code, and you get:
 
+- a **bento Home** dashboard with expandable **App streaming**, **Gallery**, **Send files** and
+  **Notifications** tiles, built with Apple's **Liquid Glass** on macOS 26+ (and translucent
+  material cards on macOS 13–15)
 - **phone photo gallery** — browse the phone's photos and videos in a native **Gallery** page, filter
   by photos or videos, preview, save to Mac, multi-select and drag straight to Finder
 - phone **notifications** on the Mac, with quick reply and action buttons
@@ -30,6 +33,10 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 
 > **Unofficial project.** Not affiliated with, endorsed by or sponsored by Motorola or Lenovo. See
 > the [disclaimer](#disclaimer).
+
+| New Home UI |
+|---|
+| ![New Home dashboard with the Liquid Glass rail, top bar quick settings (DND, Mirror, Desktop) and the App streaming, Gallery, Send files and Notifications bento tiles](docs/img/home.png) |
 
 | Gallery |
 |---|
@@ -127,6 +134,13 @@ its protocol work with the Linux project, so details on each service live in the
 | Bluetooth LE wake | 🟡 | A native helper advertises the ReadyFor GATT service and writes the wake frame, so a desktop Connect reaches a backgrounded Smart Connect app. |
 | Feature tiles for this Mac on the phone | ✅ | Screen share / Mobile desktop, App streaming, Clipboard sync, PC lock and Hotspot are advertised by default. |
 
+**macOS app**
+
+| Feature | Status | Notes |
+|---|---|---|
+| Bento Home dashboard | ✅ | **Home** shows glass **App streaming**, **Gallery**, **Send files** and **Notifications** tiles with live previews; clicking a tile expands it in place (with a **Home** / **Esc** back button) and the narrow-window layout stacks the tiles in a scrollable column. Also carries the device header with **DND / Mirror / Desktop** shortcuts. See [Usage](docs/usage.md#macos-app-home). |
+| Liquid Glass interface | ✅ | Native SwiftUI `.glassEffect` and `GlassEffectContainer` on macOS 26 and newer, with `.ultraThinMaterial` fallback cards for the macOS 13 deployment target; the rail carries a compact live-wallpaper device card. |
+
 **Phone gallery**
 
 | Feature | Status | Notes |
@@ -177,10 +191,12 @@ its protocol work with the Linux project, so details on each service live in the
 <details>
 <summary><h2>Streams</h2></summary>
 
-The **Phone** page carries the streaming controls (the menu-bar device card has **Mirror** and
-**Desktop** quick actions):
+The **Home** page carries the streaming tiles and the app grid (click **App streaming** to expand
+it), and the **Phone** page keeps the connection details and stream controls (the menu-bar device
+card has **Mirror** and **Desktop** quick actions):
 
-- **Mirror screen** and **Mobile desktop** buttons start a whole-screen stream.
+- **Mirror screen** and **Mobile desktop** buttons start a whole-screen stream (also on the Home
+  header while connected).
 - **Running streams** lists everything currently streaming, with a **Close** button per row (which
   releases the phone's virtual display).
 - The **app grid** shows every app on the phone with its real launcher icon and a search box, plus a

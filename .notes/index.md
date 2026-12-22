@@ -7,3 +7,4 @@ Design log for this repository: one line per note. See [CLAUDE.md](../CLAUDE.md)
 - [sms-local-cache.md](sms-local-cache.md) — persistent SMS/contact backup (`sms-cache.json`), offline/cache-only SMS reads and lighter Messages polling.
 - [menu-bar-icon.md](menu-bar-icon.md) — monochrome template menu-bar icon derived from the real app mark (`MenuBarIcon.png`).
 - [gallery.md](gallery.md) — phone photo gallery over service 168/NFS: pinned mutual TLS, gallery procedures, cache/privacy, macOS grid with multi-select and Finder drag promises.
+- [ui-home-glass.md](ui-home-glass.md) — macOS bento Home dashboard with expandable App streaming / Gallery / Send files / Notifications tiles, Liquid Glass on macOS 26+ with material fallback, responsive narrow layout.

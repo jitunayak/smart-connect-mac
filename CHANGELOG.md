@@ -14,6 +14,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ### Added
 
+- macOS: new **Home** bento dashboard with expandable **App streaming**, **Gallery**, **Send files**
+  and **Notifications** tiles. Each tile previews live data and expands in place (back button or
+  **Esc**); **Send files** accepts dropped files/folders and lists recently received files. The
+  window now uses native Liquid Glass (`.glassEffect` / `GlassEffectContainer`) on macOS 26+ with
+  translucent material fallbacks for macOS 13–15, a compact device card in the rail, a responsive
+  header, and a single-column scrollable layout in narrow windows. Menu-bar Gallery/Settings rows
+  and Pair still open the right rail page.
 - macOS: **phone as a webcam**. The Webcam tile is advertised by default; tapping it (or the menu panel's new **Webcam** button) streams the phone camera into the **OBS Virtual Camera**, so every Mac app can pick it, without OBS running or a window. The `smartconnect-webcam` helper is ported (VideoToolbox decoding, macOS paths, `--output camera|window`) and bundled; the new `smartconnect-mac-helper camera-feed` feeds the camera extension's sink stream. Front/back, light and zoom controls in the panel. Needs GStreamer and OBS (see Requirements).
 
 ## [1.2.0] - 2026-12-22

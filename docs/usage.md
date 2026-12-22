@@ -4,6 +4,7 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
 ✅ verified on a real phone · 🟡 implemented, not verified on a phone yet · ❌ not supported
 
 - [Ways to drive it](#ways-to-drive-it)
+- [macOS app Home](#macos-app-home)
 - [Running the daemon](#running-the-daemon)
 - [Pairing](#pairing)
 - [Connecting and disconnecting](#connecting-and-disconnecting)
@@ -27,6 +28,7 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
 
 | Front-end | What it can do |
 |---|---|
+| Smart Connect.app (macOS) | Native SwiftUI menu-bar app (no Dock icon by default). The menu-bar panel has the device card, quick actions and status rows; the main window has a glass rail (*Home / Phone / Notifications / Messages / Gallery / Settings*) and a bento **Home** dashboard. See [macOS app Home](#macos-app-home). |
 | The Smart Connect app on the phone | Pair (scan the QR), Connect, Disconnect, and the tiles on the PC's device page (App streaming, Cross Control, PC lock, Hotspot, Webcam). Starting the PC's screen on the phone. |
 | GTK app (`smartconnect-gui`, **Smart Connect** in the app launcher) | A header **device menu** (left of the title) shows the connected device and holds *Pair new phone…*, *Preferences* (the *Start at login* switch) and *Connect/Disconnect*. A view switcher has five pages. *Phone*: a phone card (wallpaper, name, an inline battery / Wi-Fi / mobile / Bluetooth row, and **Mirror screen**), an unread-messages shortcut, and a Cross Control switch with an edge picker. While the phone is away the card keeps showing the last connected phone (dimmed last-known values, "last connected …") with a **Connect** button; with no phone paired it offers **Pair a phone**. If the Smart Connect service isn't running, the window says so, shows the last phone, and has a **Start service** button. *Apps*: a search box, Recent chips and an icon grid to stream single phone apps. *Display*: the phone as a second monitor or a copy of your screen (Layout / Experimental / Advanced groups). *Files*: mount the phone's storage, quick-folder shortcuts, and storage settings. *Notifications*: notifications grouped under *Today* with reply boxes, a ⋯ menu (*Open on phone*, *Dismiss*, *Mute app*) and per-app mute. Pairing opens in a dialog. In a narrow window the page switcher moves to the bottom. It also puts a [tray icon](#tray-icon-and-background-running) in the system tray and starts the daemon when you open it. |
 | Noctalia plugin | Bar pill with battery level. Panel with the phone card (wallpaper, battery, signal, unread count), Connect/Disconnect, the pairing QR, Mirror screen, Cross Control with an edge selector, Phone as display with an Extend/Duplicate switch, a Phone files tile (mount, open, unmount), and recent notifications with reply boxes and mute buttons. Settings for the display, the phone files and the muted apps. An [IPC target](#noctalia-ipc) for keybindings. |
@@ -35,6 +37,30 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
 
 All desktop front-ends talk to the daemon over `$XDG_RUNTIME_DIR/smartconnectd.sock`, so they work
 side by side.
+
+## macOS app Home
+
+The main window opens on **Home**, a bento dashboard with four glass cards:
+
+- **App streaming** — previews the phone's app icons; click the card to expand the full searchable
+  app grid and running streams, then click an app to open it in its own window.
+- **Gallery** — shows the newest photos as a thumbnail mosaic; click to expand the full gallery
+  with All / Photos / Videos filters, preview, save, multi-select and drag-to-Finder.
+- **Send files** — click to expand the drop target and **Choose files…** picker (or drag files and
+  folders from Finder onto the drop target), plus the recently received files.
+- **Notifications** — previews the latest alerts; click to expand the full notifications list with
+  reply, Copy OTP and Open actions.
+
+Clicking a tile expands it in place with a **Home** back button (or press **Esc**) to return to the
+grid. The header carries the phone name, status pills and, when connected, **DND / Mirror /
+Desktop** shortcuts; the **Connect** / **Pair phone…** button and the phone-details button switch to
+the *Phone* page. In narrow windows the tiles stack in a single scrollable column.
+
+The window uses Apple's **Liquid Glass** (`.glassEffect`) on macOS 26 and newer, with translucent
+material fallback cards on macOS 13–15. The left rail holds a compact device card (live wallpaper
+thumbnail, name, connection state) and the *Home / Phone / Notifications / Messages / Gallery /
+Settings* pages. The *Phone* page keeps the detailed connection info, pairing QR and stream
+controls.
 
 ## Running the daemon
 
@@ -110,11 +136,9 @@ Status: ✅ (Wi-Fi reconnect, Bluetooth LE wake, automatic reconnect)
 **From the phone:** tap **Connect** or **Disconnect** on the PC's entry in Smart Connect. Connect
 finds the PC over mDNS and asks it for an invite, then the phone dials the PC.
 
-**From the desktop:** the Connect/Disconnect button in the GTK app or the Noctalia panel, or the
-same button in the macOS app's menu-bar device card and its main window (*Phone* page,
-which also shows a dummy Motorola Edge 70 at the top of the left rail with the phone's live
-wallpaper, clock and battery — the daemon saves the wallpaper under the runtime dir; the rail holds
-the *Phone / Notifications / Messages / Settings* pages under it, like the Windows app), or:
+**From the desktop:** the Connect/Disconnect button in the GTK app or the Noctalia panel, the
+Connect button in the macOS app's menu-bar device card or its main window's Home header (and the
+*Phone* page), or:
 
 ```sh
 smartconnectd connect      # prints {"message":"…","ok":true|false}
@@ -411,12 +435,11 @@ Each phone app opens in its own Linux window, titled after the app (for example
 
   `--app` goes through the stream host if one is running. Otherwise it streams from its own process
   and exits when its windows close.
-- **macOS app:** the phone's apps show as a **grid of launcher icons** (name under each icon;
-  hovering shows the package) in the *Phone* page of the SmartConnect window
-  (the window's left rail: dummy phone on top, then the Phone / Notifications / Messages / Settings
-  pages, like the Windows app), with a search field and a **Refresh** button that asks the phone
-  for the list again. **Clicking an icon starts that app on the phone** (no separate Open button),
-  and **Running streams** lists the open streams with Close buttons. The menu-bar panel does not
+- **macOS app:** from **Home → App streaming** (click the bento tile) or the *Phone* page, the
+  phone's apps show as a **grid of launcher icons** (name under each icon; hovering shows the
+  package), with a search field and a **Refresh** button that asks the phone for the list again.
+  **Clicking an icon starts that app on the phone** (no separate Open button), and **Running
+  streams** lists the open streams with Close buttons. The menu-bar panel does not
   carry the app grid (only its running streams); *Mirror* and *Desktop* are the device card's round
   actions. The list is cached in
   `~/Library/Caches/SmartConnect/apps-cache.json`, so a surface opens with the apps already in
@@ -901,8 +924,8 @@ like the CLI and the GTK app.
 Status: ✅ verified on a phone (macOS app and daemon).
 
 The phone's gallery is browsed through the same File Station NFS service used for phone files. Open
-**Gallery** in the macOS app's main window rail, or choose **Gallery** in the menu-bar panel. The
-page loads the phone's photos and videos, newest first, as a thumbnail grid:
+**Gallery** from the **Home** bento tile or the macOS app's rail, or choose **Gallery** in the
+menu-bar panel. The page loads the phone's photos and videos, newest first, as a thumbnail grid:
 
 - **Grid:** adaptive thumbnails with **All / Photos / Videos** filters, video, Live and iCloud
   badges, item counts, and a **Refresh** button. Thumbnails download lazily (five at a time) and
@@ -947,10 +970,11 @@ phone's advertised fex server, and saves the files into the **receive folder** �
   the [control socket](control-socket-api.md#set_receive_dir). The choice is saved in
   `<state dir>/receive-dir`, and the folder is created when needed.
 - **On macOS:** the menu-bar app's **Settings → Files from phone** shows the folder with
-  **Change…** and **Show folder in Finder**, plus the recent received files with **Show in Finder**.
-  Each completed transfer raises a floating **Files** banner with **Show in Finder** (and a failure
-  raises an error banner); the notification delivery setting does not hide it, only controls its
-  sound. The **Show in Finder** button or clicking the banner reveals the saved files.
+  **Change…** and **Show folder in Finder**, plus the recent received files with **Show in Finder**;
+  the **Home → Send files** tile shows the same recent files below its drop target. Each completed
+  transfer raises a floating **Files** banner with **Show in Finder** (and a failure raises an error
+  banner); the notification delivery setting does not hide it, only controls its sound. The **Show
+  in Finder** button or clicking the banner reveals the saved files.
 - **Names and collisions:** names are sanitised, absolute paths and `..` are rejected, relative
   subfolders are kept, and existing files are never overwritten — a second file with the same name
   becomes `name (1).ext`. Files are written atomically.
@@ -975,9 +999,10 @@ The PC runs a fex **sender server** for the transfer and advertises it with a se
 phone connects to the advertised port over pinned TLS, fetches the streaming zip from `/download`
 (or direct files from `/downloadFile`) and reports `Complete`.
 
-- **macOS:** click **Send** in the menu-bar panel's quick actions (multi-file/folder picker), or
-  right-click files/folders in Finder → **Share → Smart Connect**. The Share extension hands the
-  selected paths to the app via `smartconnect://send`, which calls the daemon's `send_files`.
+- **macOS:** click **Send** in the menu-bar panel's quick actions, open **Home → Send files** and
+  drop files/folders onto the drop target (or press **Choose files…**), or right-click
+  files/folders in Finder → **Share → Smart Connect**. The Share extension hands the selected paths
+  to the app via `smartconnect://send`, which calls the daemon's `send_files`.
 - **Any platform / scripts:** use the [control socket](control-socket-api.md#send_files):
   `{"cmd":"send_files","paths":["/abs/path", …]}`. The reply carries `taskId`, `fileCount` and
   `totalBytes`; `files_sent` / `file_send_failed` arrive as service `-1` local events.

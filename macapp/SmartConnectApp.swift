@@ -2489,7 +2489,7 @@ final class WindowActionBridge: ObservableObject {
     /// Pair from the menu bar: generate the payload and make the window's Phone page show the QR.
     func openPairing() {
         DaemonClient.shared.pair()
-        requestedSection = 0
+        requestedSection = 1
         requestedPairing = true
         openMain()
     }
@@ -2876,11 +2876,11 @@ struct MenuContent: View {
                     }
                 }
                 MenuRowButton(title: "Gallery", icon: "photo.on.rectangle") {
-                    WindowActionBridge.shared.openSection(3)
+                    WindowActionBridge.shared.openSection(4)
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 MenuRowButton(title: "Settings…", icon: "gearshape") {
-                    WindowActionBridge.shared.openSection(4)
+                    WindowActionBridge.shared.openSection(5)
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 MenuRowButton(title: "Quit Smart Connect", icon: "power") {
@@ -3741,6 +3741,972 @@ struct MenuNotificationsSection: View {
     }
 }
 
+// MARK: - Liquid Glass helpers
+
+/// A rounded glass card: native Liquid Glass on macOS 26+, vibrant material on older releases
+/// (the app still builds for macOS 13).
+struct GlassSurfaceModifier: ViewModifier {
+    var cornerRadius: CGFloat = 24
+    var interactive = false
+    var tint: Color? = nil
+
+    @available(macOS 26.0, *)
+    private var glass: Glass {
+        var g = Glass.regular
+        if interactive { g = g.interactive() }
+        if let tint { g = g.tint(tint) }
+        return g
+    }
+
+    func body(content: Content) -> some View {
+        Group {
+            if #available(macOS 26.0, *) {
+                content.glassEffect(glass, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            } else {
+                content
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.8))
+                    .shadow(color: .black.opacity(0.12), radius: 12, y: 5)
+            }
+        }
+    }
+}
+
+extension View {
+    func glassSurface(cornerRadius: CGFloat = 24, interactive: Bool = false, tint: Color? = nil) -> some View {
+        modifier(GlassSurfaceModifier(cornerRadius: cornerRadius, interactive: interactive, tint: tint))
+    }
+}
+
+/// Groups glass shapes into one Liquid Glass container on macOS 26+ so tapping a tile can morph
+/// its glass surface into the expanded pane. Plain grouping on older macOS.
+private struct GlassGroup<Content: View>: View {
+    let spacing: CGFloat
+    private let content: Content
+
+    init(spacing: CGFloat = 16, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) { content }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    fileprivate func homeGlassID(_ id: HomeTile, in namespace: Namespace.ID) -> some View {
+        if #available(macOS 26.0, *) {
+            glassEffectID(id, in: namespace)
+                .glassEffectTransition(.matchedGeometry)
+        } else {
+            self
+        }
+    }
+}
+
+// MARK: - Home (bento dashboard)
+
+private enum HomeTile: String, CaseIterable, Hashable, Sendable {
+    case apps, gallery, send, notifications
+
+    var title: String {
+        switch self {
+        case .apps: return "App streaming"
+        case .gallery: return "Gallery"
+        case .send: return "Send files"
+        case .notifications: return "Notifications"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .apps: return "play.rectangle.fill"
+        case .gallery: return "photo.on.rectangle"
+        case .send: return "paperplane.fill"
+        case .notifications: return "bell.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .apps: return Color(red: 0.24, green: 0.50, blue: 0.96)
+        case .gallery: return Color(red: 0.69, green: 0.36, blue: 0.92)
+        case .send: return Color(red: 0.13, green: 0.69, blue: 0.51)
+        case .notifications: return Color(red: 0.96, green: 0.54, blue: 0.18)
+        }
+    }
+}
+
+/// Soft colour wash behind the bento so the glass surfaces have something to refract. Adapts to
+/// light and dark appearance.
+private struct HomeBackdrop: View {
+    private var _scheme: Environment<ColorScheme> = Environment(\.colorScheme)
+    private var scheme: ColorScheme { _scheme.wrappedValue }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: scheme == .dark
+                    ? [Color(red: 0.06, green: 0.07, blue: 0.11),
+                       Color(red: 0.08, green: 0.06, blue: 0.15),
+                       Color(red: 0.04, green: 0.09, blue: 0.13)]
+                    : [Color(red: 0.93, green: 0.96, blue: 1.0),
+                       Color(red: 0.97, green: 0.94, blue: 1.0),
+                       Color(red: 0.90, green: 0.97, blue: 0.99)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle()
+                .fill(Color.blue.opacity(scheme == .dark ? 0.30 : 0.18))
+                .frame(width: 360, height: 360).blur(radius: 90)
+                .offset(x: -170, y: -180)
+            Circle()
+                .fill(Color.purple.opacity(scheme == .dark ? 0.26 : 0.14))
+                .frame(width: 320, height: 320).blur(radius: 95)
+                .offset(x: 190, y: 200)
+            Circle()
+                .fill(Color.cyan.opacity(scheme == .dark ? 0.18 : 0.12))
+                .frame(width: 260, height: 260).blur(radius: 80)
+                .offset(x: 140, y: -200)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+/// Home page: the bento dashboard. Tapping a tile expands it in place; the back button returns to
+/// the grid.
+struct HomeView: View {
+    private var _expanded: State<HomeTile?> = State(initialValue: nil)
+    private var _ns: Namespace = Namespace()
+    private var expanded: HomeTile? { _expanded.wrappedValue }
+
+    var body: some View {
+        let namespace = _ns.wrappedValue
+        ZStack {
+            HomeBackdrop()
+            GlassGroup(spacing: 16) {
+                if let tile = expanded {
+                    HomeExpandedPane(tile: tile, namespace: namespace) {
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+                            _expanded.wrappedValue = nil
+                        }
+                    }
+                    .padding(18)
+                    .transition(.opacity.combined(with: .scale(scale: 0.985)))
+                } else {
+                    HomeDashboard(namespace: namespace) { tile in
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+                            _expanded.wrappedValue = tile
+                        }
+                    }
+                    .padding(18)
+                    .transition(.opacity)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct HomeDashboard: View {
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _host: ObservedObject<StreamHost> = ObservedObject(wrappedValue: StreamHost.shared)
+    private var host: StreamHost { _host.wrappedValue }
+    private var _store: ObservedObject<GalleryStore> = ObservedObject(wrappedValue: GalleryStore.shared)
+    private var store: GalleryStore { _store.wrappedValue }
+
+    let namespace: Namespace.ID
+    let onOpen: (HomeTile) -> Void
+
+    init(namespace: Namespace.ID, onOpen: @escaping (HomeTile) -> Void) {
+        self.namespace = namespace
+        self.onOpen = onOpen
+    }
+
+    private var connected: Bool { daemon.status?.connected == true }
+    private var phoneName: String {
+        let name = daemon.status?.name ?? ""
+        if !name.isEmpty { return name }
+        let model = daemon.status?.model ?? ""
+        return model.isEmpty ? "your phone" : model
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HomeHeader()
+            GeometryReader { geo in
+                bento(width: geo.size.width, height: geo.size.height)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onAppear {
+            host.requestAppsIfStale()
+            if daemon.status?.connected == true {
+                store.load(refresh: false, daemonConnected: true)
+            } else if store.items.isEmpty {
+                store.load(refresh: false, daemonConnected: false)
+            }
+        }
+        .onChange(of: daemon.status?.connected == true) { isConnected in
+            if isConnected {
+                host.requestAppsIfStale()
+                store.load(refresh: false, daemonConnected: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bento(width: CGFloat, height: CGFloat) -> some View {
+        let gap: CGFloat = 14
+        if width < 520 {
+            // Narrow windows: stack the bento cards in one scrollable column so titles and
+            // previews stay readable at the 640 px minimum window width.
+            ScrollView {
+                VStack(spacing: 12) {
+                    HomeTileCard(tile: .apps, namespace: namespace, action: { onOpen(.apps) }) {
+                        appsPreview
+                    }
+                    .frame(height: 236)
+                    HomeTileCard(tile: .gallery, namespace: namespace, action: { onOpen(.gallery) }) {
+                        galleryPreview
+                    }
+                    .frame(height: 210)
+                    HomeTileCard(tile: .send, namespace: namespace, action: { onOpen(.send) }) {
+                        sendPreview
+                    }
+                    .frame(height: 190)
+                    HomeTileCard(tile: .notifications, namespace: namespace, action: { onOpen(.notifications) }) {
+                        notificationsPreview
+                    }
+                    .frame(height: 180)
+                }
+                .padding(.bottom, 4)
+            }
+        } else {
+            let topHeight = max((height - gap) * 0.54, 150)
+            let bottomHeight = max(height - gap - topHeight, 120)
+            let leftWidth = max((width - gap) * 0.56, 1)
+            let rightWidth = max((width - gap) * 0.44, 1)
+            VStack(spacing: gap) {
+                HStack(spacing: gap) {
+                    HomeTileCard(tile: .apps, namespace: namespace, action: { onOpen(.apps) }) {
+                        appsPreview
+                    }
+                    .frame(width: leftWidth, height: topHeight)
+
+                    HomeTileCard(tile: .gallery, namespace: namespace, action: { onOpen(.gallery) }) {
+                        galleryPreview
+                    }
+                    .frame(width: rightWidth, height: topHeight)
+                }
+                HStack(spacing: gap) {
+                    HomeTileCard(tile: .send, namespace: namespace, action: { onOpen(.send) }) {
+                        sendPreview
+                    }
+                    .frame(width: rightWidth, height: bottomHeight)
+
+                    HomeTileCard(tile: .notifications, namespace: namespace, action: { onOpen(.notifications) }) {
+                        notificationsPreview
+                    }
+                    .frame(width: leftWidth, height: bottomHeight)
+                }
+            }
+        }
+    }
+
+    // MARK: Tile previews
+
+    private var appsPreview: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tileHeader(.apps, subtitle: {
+                if !connected { return "Connect your phone to stream apps" }
+                if host.apps.isEmpty { return "Loading apps from \(phoneName)…" }
+                return "\(host.apps.count) apps on \(phoneName)"
+            }())
+            Group {
+                if host.apps.isEmpty {
+                    HStack(spacing: 12) {
+                        Image(systemName: "play.rectangle.fill")
+                            .font(.system(size: 26, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 56, height: 56)
+                            .background(RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(HomeTile.apps.tint.gradient))
+                            .shadow(color: HomeTile.apps.tint.opacity(0.35), radius: 8, y: 4)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Phone apps on your Mac").font(.callout.weight(.medium))
+                            Text("Stream any installed app in its own window.")
+                                .font(.caption).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .opacity(connected ? 0.95 : 0.55)
+                } else {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                        ForEach(Array(host.apps.prefix(12)), id: \.key) { app in
+                            StreamHostTileIcon(app: app)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        }
+    }
+
+    private var galleryPreview: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tileHeader(.gallery, subtitle: {
+                if !connected { return "Connect your phone to browse" }
+                if store.items.isEmpty { return store.loading ? "Loading gallery…" : "Photos & videos from \(phoneName)" }
+                return "\(store.items.count) items on \(phoneName)"
+            }())
+            Group {
+                if store.items.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "photo.on.rectangle")
+                            .font(.system(size: 28))
+                            .foregroundStyle(HomeTile.gallery.tint.opacity(0.85))
+                        Text(connected ? "Your phone photos appear here" : "Connect to load photos")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                } else {
+                    let picks = Array(store.items.prefix(4))
+                    GeometryReader { geo in
+                        let cellW = max((geo.size.width - 6) / 2, 1)
+                        let cellH = max((geo.size.height - 6) / 2, 1)
+                        VStack(spacing: 6) {
+                            HStack(spacing: 6) {
+                                galleryMosaicCell(picks, 0, width: cellW, height: cellH)
+                                galleryMosaicCell(picks, 1, width: cellW, height: cellH)
+                            }
+                            HStack(spacing: 6) {
+                                galleryMosaicCell(picks, 2, width: cellW, height: cellH)
+                                galleryMosaicCell(picks, 3, width: cellW, height: cellH)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        }
+    }
+
+    @ViewBuilder
+    private func galleryMosaicCell(_ picks: [GalleryItem], _ index: Int,
+                                   width: CGFloat, height: CGFloat) -> some View {
+        if index < picks.count {
+            let item = picks[index]
+            HomeThumbView(path: store.thumbPaths[item.id], isVideo: item.isVideo)
+                .frame(width: width, height: height)
+                .clipped()
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .onAppear { store.requestThumbnail(item.id) }
+        } else {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+                .frame(width: width, height: height)
+        }
+    }
+
+    private var sendPreview: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            tileHeader(.send, subtitle: connected
+                ? "Drop files or folders to send to \(phoneName)"
+                : "Connect the phone to send files")
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.up.doc.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(HomeTile.send.tint)
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(HomeTile.send.tint.opacity(0.14)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Choose files or drag & drop")
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                    Text("Offered over local Wi-Fi")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.primary.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .foregroundStyle(Color.secondary.opacity(0.35)))
+        }
+    }
+
+    private var notificationsPreview: some View {
+        let notes = daemon.recentNotifications
+        let fresh = notes.filter { !daemon.handledKeys.contains($0.key) }
+        return VStack(alignment: .leading, spacing: 10) {
+            tileHeader(.notifications, subtitle: {
+                if !notes.isEmpty { return "\(notes.count) recent" + (fresh.isEmpty ? "" : " · \(fresh.count) new") }
+                return connected ? "No notifications yet" : "Connect your phone for alerts"
+            }())
+            Group {
+                if notes.isEmpty {
+                    VStack(spacing: 6) {
+                        Image(systemName: "bell.slash")
+                            .font(.system(size: 24))
+                            .foregroundStyle(HomeTile.notifications.tint.opacity(0.8))
+                        Text("Phone alerts will show up here")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                } else {
+                    VStack(spacing: 6) {
+                        ForEach(Array(notes.prefix(3))) { note in
+                            HStack(spacing: 8) {
+                                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 22)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(note.title)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                    Text(note.body)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(Color.primary.opacity(0.05)))
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: notes.isEmpty ? .center : .topLeading)
+        }
+    }
+
+    private func tileHeader(_ tile: HomeTile, subtitle: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(tile.tint.gradient)
+                    .frame(width: 38, height: 38)
+                Image(systemName: tile.icon)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .shadow(color: tile.tint.opacity(0.35), radius: 6, y: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(tile.title).font(.system(.headline, design: .default, weight: .semibold))
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Image(systemName: "arrow.up.right")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.secondary.opacity(0.75))
+        }
+    }
+}
+
+/// One app icon in the App streaming tile's preview grid.
+private struct StreamHostTileIcon: View {
+    let app: StreamHost.StreamApp
+
+    var body: some View {
+        Group {
+            if let img = StreamHost.iconImage(app.iconName) {
+                Image(nsImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.primary.opacity(0.08))
+                    .overlay(Image(systemName: "app").font(.caption).foregroundStyle(.secondary))
+            }
+        }
+        .frame(width: 42, height: 42)
+        .shadow(color: .black.opacity(0.14), radius: 2, y: 1)
+        .help(app.name)
+    }
+}
+
+/// Small square thumbnail for the Gallery tile preview.
+private struct HomeThumbView: View {
+    let path: String?
+    let isVideo: Bool
+
+    var body: some View {
+        ZStack {
+            Color.primary.opacity(0.06)
+            if let path, let image = NSImage(contentsOfFile: path) {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Image(systemName: isVideo ? "video" : "photo")
+                    .font(.caption)
+                    .foregroundStyle(.secondary.opacity(0.7))
+            }
+        }
+    }
+}
+
+/// A tappable bento card: glass surface, hover scale, and a glass id so the tile can morph into the
+/// expanded pane on macOS 26.
+private struct HomeTileCard<Content: View>: View {
+    let tile: HomeTile
+    let namespace: Namespace.ID
+    let action: () -> Void
+    private let content: Content
+    private var _hover: State<Bool> = State(initialValue: false)
+
+    init(tile: HomeTile, namespace: Namespace.ID, action: @escaping () -> Void,
+         @ViewBuilder content: () -> Content) {
+        self.tile = tile
+        self.namespace = namespace
+        self.action = action
+        self.content = content()
+    }
+
+    var body: some View {
+        Button(action: action) {
+            content
+                .padding(16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .glassSurface(cornerRadius: 26, interactive: true)
+        .homeGlassID(tile, in: namespace)
+        .scaleEffect(_hover.wrappedValue ? 1.012 : 1)
+        .animation(.spring(response: 0.28, dampingFraction: 0.82), value: _hover.wrappedValue)
+        .onHover { _hover.wrappedValue = $0 }
+        .accessibilityLabel(tile.title)
+    }
+}
+
+/// The top device strip on Home: name, live status pills, and the quick stream actions.
+private struct HomeHeader: View {
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+
+    private var connected: Bool { daemon.status?.connected == true }
+
+    private var deviceName: String {
+        let name = daemon.status?.name ?? ""
+        if !name.isEmpty { return name }
+        let model = daemon.status?.model ?? ""
+        if !model.isEmpty { return model }
+        return "Smart Connect"
+    }
+
+    private var statusText: String {
+        if connected { return "Connected" }
+        if daemon.status?.paired == true { return "Not connected" }
+        return "No phone paired"
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                glyph
+                deviceInfo
+                Spacer(minLength: 8)
+                actions
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    glyph
+                    deviceInfo
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 8) {
+                    actions
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glassSurface(cornerRadius: 22)
+    }
+
+    private var glyph: some View {
+        PhoneOutlineGlyph(active: connected)
+            .scaleEffect(0.74)
+            .frame(width: 28, height: 42)
+    }
+
+    private var deviceInfo: some View {
+        let s = daemon.status
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(deviceName)
+                .font(.system(.title3, design: .default, weight: .bold))
+                .lineLimit(1)
+            HStack(spacing: 6) {
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(connected ? Color.green : Color.secondary.opacity(0.55))
+                        .frame(width: 7, height: 7)
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                if connected, let s {
+                    DeviceStatusPill(icon: "battery.75",
+                                     text: s.battery.map { "\($0)%" } ?? "—",
+                                     tint: .secondary)
+                    DeviceStatusPill(icon: "wifi",
+                                     text: s.wifi ? "Wi-Fi" : "Off",
+                                     tint: s.wifi ? .green : .secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var actions: some View {
+        let s = daemon.status
+        if connected {
+            let dndOn = s?.dnd == true
+            headerAction(icon: dndOn ? "moon.fill" : "moon", label: "DND", selected: dndOn) {
+                Task { _ = await daemon.setDnd(!dndOn) }
+            }
+            headerAction(icon: "play.rectangle", label: "Mirror", selected: false) {
+                StreamHost.shared.startView(1)
+            }
+            headerAction(icon: "desktopcomputer", label: "Desktop", selected: false) {
+                StreamHost.shared.startView(2)
+            }
+        } else if daemon.status?.paired == true {
+            Button("Connect") { daemon.connect() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!daemon.online || daemon.busy)
+        } else {
+            Button("Pair phone…") { WindowActionBridge.shared.openPairing() }
+                .buttonStyle(.borderedProminent)
+                .disabled(!daemon.online)
+        }
+        Button {
+            WindowActionBridge.shared.openSection(1)
+        } label: {
+            Image(systemName: "iphone")
+                .font(.system(size: 13, weight: .medium))
+        }
+        .buttonStyle(.borderless)
+        .help("Phone details")
+    }
+
+    private func headerAction(icon: String, label: String, selected: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(selected ? Color.white : Color.primary)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(selected ? Color.accentColor : Color.primary.opacity(0.08)))
+                    .overlay(Circle().strokeBorder(selected ? Color.clear : Color.primary.opacity(0.10)))
+                Text(label)
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label == "DND" ? "Do Not Disturb" : label)
+    }
+}
+
+/// The expanded view for one Home tile, with a glass back button and the full page content.
+private struct HomeExpandedPane: View {
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+
+    let tile: HomeTile
+    let namespace: Namespace.ID
+    let onBack: () -> Void
+
+    init(tile: HomeTile, namespace: Namespace.ID, onBack: @escaping () -> Void) {
+        self.tile = tile
+        self.namespace = namespace
+        self.onBack = onBack
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                HStack {
+                    Button(action: onBack) {
+                        Label("Home", systemImage: "chevron.left")
+                            .font(.system(.callout, design: .default, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .glassSurface(cornerRadius: 12, interactive: true)
+                    .keyboardShortcut(.escape, modifiers: [])
+                    Spacer()
+                }
+                Text(tile.title)
+                    .font(.headline)
+                    .lineLimit(1)
+            }
+            Group {
+                switch tile {
+                case .apps:
+                    appsContent
+                case .gallery:
+                    GalleryView(embedded: true)
+                case .send:
+                    SendFilesHomeView()
+                case .notifications:
+                    NotificationsView(embedded: true)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .glassSurface(cornerRadius: 24)
+            .homeGlassID(tile, in: namespace)
+        }
+    }
+
+    private var appsContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                let connected = daemon.status?.connected == true
+                Text(connected
+                     ? "Tap an app to open it in its own window on this Mac."
+                     : "Connect your phone to see and stream its apps.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                StreamsContent()
+            }
+            .padding(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// The Send files expanded view: a drop target plus recently received files from the phone.
+private struct SendFilesHomeView: View {
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _targeted: State<Bool> = State(initialValue: false)
+    private var targeted: Bool { _targeted.wrappedValue }
+
+    private var connected: Bool { daemon.status?.connected == true }
+    private var phoneName: String {
+        let name = daemon.status?.name ?? ""
+        if !name.isEmpty { return name }
+        let model = daemon.status?.model ?? ""
+        return model.isEmpty ? "your phone" : model
+    }
+    private var recentFiles: [ReceivedFile] { daemon.status?.recentFiles ?? [] }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(spacing: 14) {
+                    Image(systemName: targeted ? "arrow.down.doc.fill" : "arrow.up.doc.fill")
+                        .font(.system(size: 42, weight: .medium))
+                        .foregroundStyle(HomeTile.send.tint)
+                        .scaleEffect(targeted ? 1.12 : 1)
+                        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: targeted)
+                    Text(targeted ? "Release to send" : "Drop files or folders here")
+                        .font(.system(.title3, design: .default, weight: .semibold))
+                    Text(connected
+                         ? "They'll be offered to \(phoneName) over local Wi-Fi."
+                         : "Connect \(phoneName) first, then drop or choose files to send over local Wi-Fi.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        FileSender.shared.pickAndSend()
+                    } label: {
+                        Label("Choose files…", systemImage: "folder")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(!connected)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 30)
+                .padding(.horizontal, 20)
+                .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(HomeTile.send.tint.opacity(targeted ? 0.14 : 0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(style: StrokeStyle(lineWidth: 1.4, dash: [7, 5]))
+                    .foregroundStyle(targeted ? HomeTile.send.tint : Color.secondary.opacity(0.4)))
+                .onDrop(of: [UTType.fileURL], isTargeted: _targeted.projectedValue) { providers in
+                    handleDrop(providers)
+                }
+
+                if !recentFiles.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Recently received").font(.headline)
+                        ForEach(Array(recentFiles.prefix(8))) { file in
+                            HStack(spacing: 10) {
+                                Image(systemName: receivedFileIcon(file.kind))
+                                    .font(.system(size: 13))
+                                    .frame(width: 20)
+                                    .foregroundStyle(Color.accentColor)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(file.name)
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Text("\(receivedFileKind(file.kind)) • \(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Button("Show in Finder") {
+                                    ReceivedFileReveal.show(paths: [file.path])
+                                }
+                                .controlSize(.small)
+                            }
+                            .padding(10)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.primary.opacity(0.04)))
+                        }
+                    }
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var paths: [String] = []
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                var url: URL?
+                if let data = item as? Data {
+                    url = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let u = item as? URL {
+                    url = u
+                }
+                if let url, url.isFileURL {
+                    lock.lock()
+                    paths.append(url.path)
+                    lock.unlock()
+                }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            if !paths.isEmpty {
+                FileSender.shared.send(paths: paths)
+            }
+        }
+        return true
+    }
+
+    private func receivedFileIcon(_ kind: String) -> String {
+        switch kind {
+        case "clipboard_image": return "photo"
+        case "clipboard_files": return "doc.on.doc"
+        case "gallery": return "photo.on.rectangle"
+        default: return "folder"
+        }
+    }
+
+    private func receivedFileKind(_ kind: String) -> String {
+        switch kind {
+        case "clipboard_image": return "Clipboard image"
+        case "clipboard_files": return "Clipboard files"
+        case "gallery": return "Saved from gallery"
+        default: return "Shared from phone"
+        }
+    }
+}
+
+/// The compact device card at the top of the main window's rail.
+private struct SidebarDeviceCard: View {
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+
+    private var connected: Bool { daemon.status?.connected == true }
+
+    private var deviceName: String {
+        let name = daemon.status?.name ?? ""
+        if !name.isEmpty { return name }
+        let model = daemon.status?.model ?? ""
+        if !model.isEmpty { return model }
+        return "Smart Connect"
+    }
+
+    private var wallpaper: NSImage? {
+        guard let raw = daemon.status?.wallpaper else { return nil }
+        let path = raw.split(separator: "?").first.map(String.init) ?? raw
+        return NSImage(contentsOfFile: path)
+    }
+
+    var body: some View {
+        let s = daemon.status
+        HStack(spacing: 10) {
+            ZStack {
+                if let wallpaper {
+                    Image(nsImage: wallpaper)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    PhoneOutlineGlyph(active: connected)
+                        .scaleEffect(0.66)
+                }
+            }
+            .frame(width: 26, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.7))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(deviceName)
+                    .font(.system(.callout, design: .default, weight: .semibold))
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(connected ? Color.green : Color.secondary.opacity(0.55))
+                        .frame(width: 6, height: 6)
+                    Text(connected ? "Connected"
+                         : (s?.paired == true ? "Not connected" : "Not paired"))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(9)
+        .glassSurface(cornerRadius: 14,
+                      tint: connected ? HomeTile.apps.tint.opacity(0.18) : nil)
+    }
+}
+
 struct MainWindow: View {
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
@@ -3748,20 +4714,21 @@ struct MainWindow: View {
     private var _bridge: ObservedObject<WindowActionBridge> = ObservedObject(wrappedValue: WindowActionBridge.shared)
 
     var body: some View {
-        // Phone-Link-style layout in a glass window: vibrancy draws under everything (including
-        // the hidden title bar), the rail gets a slightly denser material, and the pages keep
-        // comfortable padding.
+        // Windows-style layout: a glass rail on the left and the bento Home (or a rail page) on
+        // the right. The outer material still draws under the hidden title bar; Home adds its own
+        // colour wash so the glass tiles have depth, while the other pages keep the opaque pane.
         HStack(alignment: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                Edge70PhoneView()
-                    .frame(maxWidth: .infinity) // center the phone in the rail like Phone Link
+            VStack(alignment: .leading, spacing: 6) {
+                SidebarDeviceCard()
                     .padding(.top, 42) // clears the traffic lights (full-size content view)
-                    .padding(.bottom, 18)
-                navItem(0, icon: "iphone", label: "Phone")
-                navItem(1, icon: "bell", label: "Notifications")
-                navItem(2, icon: "ellipsis.message", label: "Messages")
-                navItem(3, icon: "photo.on.rectangle", label: "Gallery")
-                navItem(4, icon: "gearshape", label: "Settings")
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 8)
+                navItem(0, icon: "house.fill", label: "Home")
+                navItem(1, icon: "iphone", label: "Phone")
+                navItem(2, icon: "bell", label: "Notifications")
+                navItem(3, icon: "ellipsis.message", label: "Messages")
+                navItem(4, icon: "photo.on.rectangle", label: "Gallery")
+                navItem(5, icon: "gearshape", label: "Settings")
                 Spacer()
             }
             .frame(width: 232)
@@ -3773,17 +4740,16 @@ struct MainWindow: View {
 
             Group {
                 switch _section.wrappedValue {
-                case 0: PhoneView()
-                case 1: NotificationsView()
-                case 2: MessagesView()
-                case 3: GalleryView()
+                case 0: HomeView()
+                case 1: PhoneView()
+                case 2: NotificationsView()
+                case 3: MessagesView()
+                case 4: GalleryView()
                 default: SettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            // Only the rail keeps the glass vibrancy; the content pane is the normal,
-            // opaque window background like before, with the pages' own paddings.
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Color(nsColor: .windowBackgroundColor).opacity(_section.wrappedValue == 0 ? 0 : 1))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.ultraThinMaterial)
@@ -4216,8 +5182,13 @@ enum QRCode {
 }
 
 struct NotificationsView: View {
+    let embedded: Bool
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
+
+    init(embedded: Bool = false) {
+        self.embedded = embedded
+    }
     private var _replying: State<PhoneNotification?> = State(initialValue: nil)
     private var replying: PhoneNotification? {
         get { _replying.wrappedValue }
@@ -4238,7 +5209,9 @@ struct NotificationsView: View {
         let handled = all.filter { daemon.handledKeys.contains($0.key) }
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Phone notifications").font(.title2.bold())
+                if !embedded {
+                    Text("Phone notifications").font(.title2.bold())
+                }
                 Spacer()
                 if !handled.isEmpty {
                     Button("Clear handled") { daemon.removeAllHandled() }
@@ -4272,6 +5245,7 @@ struct NotificationsView: View {
                         }
                     }
                 }
+                .scrollContentBackground(.hidden)
             }
         }
         .padding(8)
@@ -5251,8 +6225,13 @@ private struct GalleryCellInteraction: NSViewRepresentable {
 }
 
 struct GalleryView: View {
+    let embedded: Bool
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
+
+    init(embedded: Bool = false) {
+        self.embedded = embedded
+    }
     private var _store: ObservedObject<GalleryStore> = ObservedObject(wrappedValue: GalleryStore.shared)
     private var store: GalleryStore { _store.wrappedValue }
     private var _filter: State<String> = State(initialValue: "all")
@@ -5297,12 +6276,14 @@ struct GalleryView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
-                Text("Gallery").font(.title2.bold())
-                if !store.items.isEmpty {
-                    Text("\(store.items.count) items · \(photosCount) photos · \(videosCount) videos")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                if !embedded {
+                    Text("Gallery").font(.title2.bold())
+                    if !store.items.isEmpty {
+                        Text("\(store.items.count) items · \(photosCount) photos · \(videosCount) videos")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 Spacer()
                 if store.stale {
