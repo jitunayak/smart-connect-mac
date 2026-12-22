@@ -10,11 +10,11 @@ smart-connect-mac makes a Mac show up in Motorola's **Smart Connect** phone app 
 Windows PC. The phone runs the stock, unmodified app: no root, no extra app, no developer options.
 Pair once by scanning a QR code, and you get:
 
+- **phone photo gallery** — browse the phone's photos and videos in a native **Gallery** page, filter
+  by photos or videos, preview, save to Mac, multi-select and drag straight to Finder
 - phone **notifications** on the Mac, with quick reply and action buttons
 - **Copy OTP** — a one-time code in a notification copies itself to the Mac, banner hidden
 - **SMS** in a Messages page: threads, conversation view, send, mark read
-- **photo gallery** — browse the phone's photos and videos, preview, save, multi-select and drag
-  straight to Finder
 - **iPhone-style calling** — a ringing card for incoming calls and a menu-bar call pill with
   live timer, mute, speaker and end
 - clipboard sync, both ways — text, plus images and files copied on the phone land on the Mac
@@ -31,6 +31,10 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 > **Unofficial project.** Not affiliated with, endorsed by or sponsored by Motorola or Lenovo. See
 > the [disclaimer](#disclaimer).
 
+| Gallery |
+|---|
+| ![Gallery page showing the phone's photo and video grid with All / Photos / Videos filters, multi-select selection and drag-to-Finder support](docs/img/gallery.png) |
+
 | Phone | Notifications |
 |---|---|
 | ![Phone page with connection info, mirror tiles and the app grid in Games / TV apps / Apps sections](docs/img/phone.png) | ![Phone notifications list with a Copy OTP pill](docs/img/notifications.png) |
@@ -41,7 +45,7 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 
 | Menu-bar panel |
 |---|
-| ![Menu-bar panel showing the connected phone card, DND / Mirror / Desktop / Send / SMS / Alerts quick actions and menu rows](docs/img/menu-bar.png) |
+| ![Menu-bar panel showing the connected phone card, DND / Mirror / Desktop / Send / SMS / Alerts quick actions and Open / Pair / Gallery / Settings / Quit rows](docs/img/menu-bar.png) |
 
 ## Contents
 
@@ -123,6 +127,14 @@ its protocol work with the Linux project, so details on each service live in the
 | Bluetooth LE wake | 🟡 | A native helper advertises the ReadyFor GATT service and writes the wake frame, so a desktop Connect reaches a backgrounded Smart Connect app. |
 | Feature tiles for this Mac on the phone | ✅ | Screen share / Mobile desktop, App streaming, Clipboard sync, PC lock and Hotspot are advertised by default. |
 
+**Phone gallery**
+
+| Feature | Status | Notes |
+|---|---|---|
+| Photo & video gallery | ✅ | The **Gallery** page (and menu-bar **Gallery** row) shows the phone's photos and videos as a thumbnail grid with All / Photos / Videos filters, Live/iCloud/video badges, photo preview and video download-and-open. Live-verified on a phone for listing, thumbnails and full downloads. See [Usage](docs/usage.md#phone-photo-gallery). |
+| Save, multi-select and drag to Finder | ✅ | Save individual or selected items to the receive folder with **Save to Mac**; select with click, ⌘-click, Shift-click or **Select All**, then drag selected tiles straight into Finder via file promises (the full file downloads only when Finder accepts the drop). |
+| Private gallery cache | ✅ | Thumbnails and opened full files are cached under `~/Library/Caches/SmartConnect/gallery/` with owner-only permissions and hashed names; **Settings → Data → Clear gallery cache** removes them. |
+
 **Notifications, clipboard and messages**
 
 | Feature | Status | Notes |
@@ -136,7 +148,6 @@ its protocol work with the Linux project, so details on each service live in the
 | Files sent from the phone | 🟡 | The phone's "send files" service 2 fex offer is pulled in the background and saved to the receive folder (default `~/Downloads/Smart Connect`), with a floating banner (**Show in Finder**) and a **Settings → Files from phone** folder picker and recent list. Built and unit-tested; live phone check pending. |
 | Sending files to the phone (Finder Share + quick panel) | ✅ | Menu-bar **Send** quick action (file/folder picker) and the **Smart Connect** Finder Share extension (`SmartConnectShare.appex`) hand selected items to the daemon's `send_files` command, which starts a TLS+WS+HTTP fex server and advertises a service 2 `FileExSendData` offer (`cmd: 1`). Verified live: the phone connects, pulls the zip and reports `Complete`. |
 | SMS (threads, conversation, send, mark read) | 🟡 | The **Messages** page lists conversations, shows received/sent bubbles, sends through the phone and opens (marks read) a thread. Messages and contact names are backed up locally to `sms-cache.json`, so the list loads immediately after a restart and stays browsable offline. |
-| Phone photo gallery | ✅ | The **Gallery** page (and menu-bar **Gallery** row) shows the phone's photos and videos as a thumbnail grid with All / Photos / Videos filters, Live/iCloud/video badges, photo preview, video download-and-open, Save to Mac, multi-select (click, ⌘-click, Shift-click, Select All) and direct drag-to-Finder. Thumbnails and opened full files are cached privately; **Settings → Data → Clear gallery cache** removes them. Live-verified on a phone for listing, thumbnails, full downloads, saving and clearing. |
 | Calling UI | 🟡 | Ringing / ongoing cards, Accept · Decline · Silence, and the menu-bar call pill. See [Calling](#calling). |
 
 **Mirroring and app streaming**
