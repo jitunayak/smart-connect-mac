@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+### Fixed
+
+- `macapp/build.sh` failed on a fresh clone (the `build/` directory didn't exist yet).
+
+### Added
+
+- macOS: **phone as a webcam**. The Webcam tile is advertised by default; tapping it (or the menu panel's new **Webcam** button) streams the phone camera into the **OBS Virtual Camera**, so every Mac app can pick it, without OBS running or a window. The `smartconnect-webcam` helper is ported (VideoToolbox decoding, macOS paths, `--output camera|window`) and bundled; the new `smartconnect-mac-helper camera-feed` feeds the camera extension's sink stream. Front/back, light and zoom controls in the panel. Needs GStreamer and OBS (see Requirements).
+
 ## [1.2.0] - 2026-12-22
 
 ### Added
