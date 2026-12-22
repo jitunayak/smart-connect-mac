@@ -37,7 +37,7 @@ security the phone offers, which limits what this project can change.
 | Outbound TCP to the phone's discovery port | One sealed invite when reconnecting over Wi-Fi. | AES-256-GCM sealing with the per-pair key. The phone's TLS certificate is throwaway and isn't checked. |
 | Bluetooth LE (Connect wake) | The PC scans, connects to the phone as a GATT central, writes one sealed invite and disconnects. | The same AES-GCM sealing. The adapter's power state is never changed. |
 | Bluetooth LE peripheral (only without `--no-ble`) | Advertises service 0x5246 with this run's device id. The GATT server only logs writes. Also powers the adapter on at startup. | Experimental and not needed. The systemd unit passes `--no-ble`. |
-| Outbound TCP to the phone's fex port (app icons) | On every app list (service 17) the daemon connects to the port the phone advertised, on the phone's session address, and downloads the app icons. | TLS 1.3, the phone's throwaway certificate pinned by the SHA-256 fingerprint from the (authenticated) app list. Icons are size-capped, must be PNGs and are written only under `~/.cache/smartconnect-linux/app-icons/` with plain file names (no paths). On the phone's side the server does not authenticate the client: its `token` is not checked by the download route, so another device on the LAN that reaches the port in time could fetch the same icons (a phone-side property; the icons reveal which apps are installed). |
+| Outbound TCP to the phone's fex port (app icons and service 2 file offers) | On every app list (service 17) the daemon downloads the app icons; on a service 2 offer (phone "send files" or clipboard clip) it pulls the offered transfer. Both connect to the port the phone advertised, on the phone's session address. | TLS 1.3, the phone's throwaway certificate pinned by the SHA-256 fingerprint from the authenticated app list or service 2 advert. Icons are size-capped, must be PNGs and are written only under `~/.cache/smartconnect-linux/app-icons/` with plain file names (no paths). Offered transfers are capped at 256 MiB and 2,048 files; saved names are sanitised (no absolute paths/`..`, no overwrites), a zip is capped at 512 MiB uncompressed / 5,000 files, and files are written only under the receive folder (default `~/Downloads/Smart Connect`) or the clipboard-image cache. On the phone's side the server does not authenticate the client: its `token` is not checked by the download route, so another device on the LAN that reaches the port in time could fetch the same transfer (a phone-side property; it can reveal the shared files or icons). |
 | Outbound TCP to the phone's NFS ports (`smartconnect-files list`/`mount`) | NFSv3 to the ports the phone names in its File Station handshake reply (service 168, `cmd=1001`), which travels over the authenticated session. | Mutual TLS. The phone's certificate is pinned by the SHA-256 fingerprint from that reply; it is a minimal X.509 v1 certificate that webpki rejects, so the chain check is bypassed and only the pin and the handshake signature (checked against the pinned certificate's key) are verified. The phone checks this PC's client certificate by the fingerprint the PC sent in the handshake. |
 | Inbound TCP 2049 (`smartconnect-files serve` only, `--port`), **all interfaces** | Read-only NFSv3 export of `--sharedir` (default `~/PhoneShare`) for the phone. Only listens while `serve` runs. | Mutual TLS. A client certificate is accepted only when its SHA-256 fingerprint is one the connected phone sent on service 168 during this run; anything else is refused in the TLS handshake. The export is a read-only filesystem: writes are refused. Not verified with a phone yet. |
 | UDP, WebRTC (mirroring, app streaming, phone display, webcam) | Media between the phone and the helper. Only UDP candidates on the address the phone already reached the daemon on (`pcAddress`) are offered; without it, private IPv4 addresses on non-virtual interfaces. `SMARTCONNECT_ICE_ADDRESSES` overrides this. The webcam offers addresses on the phone's own subnet. | DTLS-SRTP (standard WebRTC encryption), negotiated over the TLS control channel. |
@@ -79,6 +79,13 @@ These are the kinds of things the Windows app allows too. A paired phone can:
   with `--extra-tiles 1`), and ask for Cross Control. Control only moves to the phone when **you**
   push the pointer into the screen edge, and while it is there everything you type, passwords
   included, goes to the phone;
+- **send files into the receive folder** (default `~/Downloads/Smart Connect`, changed with
+  `set_receive_dir`, `--receive-dir` or `SMARTCONNECT_RECEIVE_DIR`) through the fex "send files"
+  flow and clipboard file clips. Names are sanitised, existing files are never overwritten, and the
+  transfer is capped (256 MiB / 2,048 files, 512 MiB uncompressed / 5,000 files for a zip). A
+  clipboard image is cached under `<cache dir>/clipboard/` and put on the local clipboard, and
+  clipboard files put their saved `file://` URLs on the clipboard — so anything copied on the phone
+  can replace the local clipboard;
 - **read every file under the shared folder while `smartconnect-files serve` runs** (default
   `~/PhoneShare`). It can't change or delete them. Without `serve` running, nothing on the PC is
   exported. Browsing the phone's own files (`mount`) gives the phone nothing on the PC;
@@ -111,7 +118,8 @@ These are the kinds of things the Windows app allows too. A paired phone can:
 
 ## Data on disk
 
-State directory: `$XDG_DATA_HOME/smartconnect-linux/`, usually `~/.local/share/smartconnect-linux/`.
+State directory: `$XDG_DATA_HOME/smartconnect-linux/`, usually `~/.local/share/smartconnect-linux/`
+(macOS: `~/Library/Application Support/SmartConnect/`).
 The daemon creates it with mode 0700 and sets 0700 again on every start, so other local users can't
 read anything in it. Files with secrets or a live token are also 0600 themselves, and the daemon
 tightens them when it rewrites files left by older versions.
@@ -123,9 +131,11 @@ tightens them when it rewrites files left by older versions.
 | `pairing-qr.svg` | 0600 | The current pairing QR, with a live token | **Sensitive while the token is valid.** |
 | `identity.json` | 0600 | This PC's ids and display name | Identifying, not secret. |
 | `phone-endpoints.json` | 0600 | The phone's last LAN address and discovery port | Personal (network info). |
+| `sms-cache.json` | 0600 | Local backup of messages and contact names from the phone's SMS store | **Personal.** Message bodies, phone numbers and contact names. Delete it to clear the local backup. |
 | `sessions/*.jsonl` | 0600, in a 0700 directory | Frame logs, only written with `--session-log` (see [below](#session-logs)) | **Personal**, with secrets redacted. |
 | `cert.pem` | umask (0644) | The public certificate | Public. |
 | `notif-mute.json` | umask (0644) | Package names you muted | Low. |
+| `receive-dir` | umask (0644) | Path of the configured receive folder for files from the phone | Low. |
 | `screencast-token` | umask (0644) | Screen-picker restore token for the phone display's portal fallback | Low. |
 | `files-identity/key.der` | 0600, in a 0700 directory | `smartconnect-files`' own TLS private key for File Station (separate from `key.pem`) | **Secret.** Lets someone present this PC's client certificate to the phone's NFS server, or serve the PC's share to it. |
 | `files-identity/cert.der` | 0600 | Its self-signed certificate | Public. |
@@ -143,8 +153,11 @@ Elsewhere:
 | `~/.config/smartconnect-linux/display.json`, `gui.json` | Phone-as-display settings and GTK app preferences | until deleted |
 | `~/.cache/smartconnect/apps.json` | The list of apps installed on your phone, work profile included | until deleted |
 | `~/.cache/smartconnect/mirror-host.log` | Stream host output when the GTK app started it | until deleted |
+| `~/.cache/smartconnect-linux/clipboard/` | Copies of images received from the phone's clipboard before they go on the local clipboard (macOS: `~/Library/Caches/SmartConnect/clipboard/`) | until deleted |
+| `~/.cache/smartconnect-linux/gallery/` (macOS: `~/Library/Caches/SmartConnect/gallery/`) | Phone gallery thumbnails and opened/saved full-resolution photos or videos. Directories are 0700 and files 0600; cache names are hashes (never phone filenames or paths). Clear with **Settings → Data → Clear gallery cache** or `gallery_clear`. | until deleted or cleared |
+| `~/Downloads/Smart Connect/` (or the configured receive folder) | Files sent from the phone, clipboard file clips and gallery saves, saved with sanitised names | until deleted |
 | NetworkManager | A `SmartConnect-XXXX` Wi-Fi profile with its password while you use the Hotspot tile. Deleted when the phone stops the hotspot. | It stays if the daemon stops first. |
-| Memory only | Phone status, the last 30 notifications, the SMS cache | daemon lifetime |
+| Memory only | Phone status, the last 30 notifications and the last 40 received-file entries (`recentFiles`) | daemon lifetime |
 
 ## Logging and redaction
 
@@ -158,6 +171,10 @@ With the default `RUST_LOG=info`, `journalctl --user -u smartconnectd` contains:
   hex (the start of the TLS handshake), the TLS version and cipher, the phone's name and stable id;
 - per message: one summary line (service, command, size). **Payloads aren't logged.**
 - clipboard: direction and character count only;
+- file transfers: offer received, kind/count/bytes saved, and a failure reason — never file names,
+  paths or tokens;
+- gallery: endpoint ready and failure reasons only — never phone filenames, gallery paths or
+  cached item names (the handshake's fingerprint and IP are not logged);
 - Hotspot: the network name. **The passphrase never appears**: it is hidden from debug output and
   removed from `nmcli` error messages;
 - Bluetooth wake: the phone's current (rotating) Bluetooth address and its stable id. With the
@@ -177,7 +194,10 @@ protocol debugging. Command numbers and payload shapes survive; before writing, 
   pairing token in the phone's hello, the Hotspot passphrase;
 - notification payloads (text, pictures and action lists, including the replies you send);
 - SMS and Messages frames (services 100, 204, 205, 206), down to their command number;
-- clipboard text and file names;
+- clipboard text, the storage root and file names/paths;
+- service 2 fex adverts: fingerprints, tokens, `filePath` and `text`;
+- the service 168 File Station handshake's `fp`, `fp2`, `deviceId` and `ip` fields (including when
+  they appear inside the nested JSON handshake string);
 - the phone's wallpaper, replaced by its size.
 
 **Still in the logs:** the phone's name and stable id (`realDeviceId`, which the daemon currently

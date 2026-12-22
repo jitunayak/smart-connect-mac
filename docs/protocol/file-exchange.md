@@ -1,16 +1,25 @@
 # File exchange: "fex", tunnelled NFS, and Share Hub
 
 **Status in this project:** phone→PC **file browsing is implemented and verified on a device**
-(`smartconnect-files`, a read-only FUSE mount over NFSv3-on-mutual-TLS). The reverse, **PC→phone
+(`smartconnect-files`, a read-only FUSE mount over NFSv3-on-mutual-TLS). The same File Station
+service also powers the macOS app's **photo gallery** (✅ live-verified: category listing,
+thumbnails, full photo/video downloads, saving and cache clearing; see
+[Gallery procedures](#gallery-procedures-observed-live-verified)). The reverse, **PC→phone
 sharing (phone mounts the PC), is now implemented but not yet verified with a phone**
 (`smartconnect-files serve` — a read-only NFSv3 *server* over the same mutual TLS; see
 [PC→phone: `serve`](#pcphone-sharing-serve-implemented-pending-live-test) below). Writing to the
 phone is not built. The **fex pull client is implemented and verified on a device** for the app
-icons the phone offers on service 17 ([`fex/`](../../fex/), `smartconnect-fex`); clipboard images,
-which use the same transfer server, are not wired to it yet. This page documents
-the three mechanisms Smart Connect uses to move file *bytes* — file browsing, clipboard
-images/files, drag-and-drop and "send files" — reconstructed from the phone app (JADX) and the
-Windows binaries (Ghidra), and confirmed live for the File Station / NFS (phone→PC) path.
+icons the phone offers on service 17 ([`fex/`](../../fex/), `smartconnect-fex`). **Phone→PC file
+receiving and clipboard image/file clips** are now wired to it: service 2 offers are pulled in the
+background and saved into the receive folder (or, for clipboard clips, put on the clipboard and
+cached). That path is implemented but **not yet verified on a phone** (🟡), and it is not yet
+known whether clipboard sends use `/download` zips or direct `/downloadFile` mode — both are
+supported. **PC→phone file sending** (the fex sender server, macOS menu-bar **Send** and Finder
+Share extension) is implemented and **verified on a phone** (✅): the phone connects to the
+advertised server and pulls the zip. This page documents the three mechanisms Smart Connect uses to
+move file *bytes* — file browsing, clipboard images/files, drag-and-drop and "send files" —
+reconstructed from the phone app (JADX) and the Windows binaries (Ghidra), and confirmed live for
+the File Station / NFS (phone→PC) path, the app-icon fex pull, and the PC→phone fex send.
 
 > **Live-verified correction:** the File Station handshake (`cmd=1001`) is **serviceId 168 on both
 > sides**, not 30 — serviceId 30 is the separate **Share Hub** handler (`cmd 5001`); a `cmd=1001`
@@ -66,6 +75,40 @@ a few Lenovo extensions, carried over one of two transports.
   padded `nfs_fh3`.
 - **A portmap quirk:** `GETPORT` returns an error result on every 4th call (OBSERVED). The ports are
   already in the advert, so a client can skip portmap.
+
+### Gallery procedures (OBSERVED, live-verified)
+
+The Windows app shows the phone's photo gallery through this same NFS service. The macOS app's
+daemon (`src/gallery.rs`) sends its own `cmd=1001` `type:0` handshake after connecting (with
+`dt2type:2`, `nfs_dependency:24` and its cert fingerprint), receives the phone's `type:1` reply
+(`ip`, `nfsport`, `path`, `fp`), connects over mutual TLS, and mounts the root file handle with
+MOUNT v3 `MNT(path)`. It then uses:
+
+- **`READCATEGORYDIR` (proc 23, paged):** args are XDR `root_fh` (opaque), `offset` (u32), `limit`
+  (u32), `category` (u32). The reply is `status`, then a linked-list-like sequence: a nonzero `u32`
+  presence word followed by an XDR string of JSON, repeated until a `0` presence word. The client
+  pages with limit 100 until a page returns fewer raw entries than the limit (the offset advances
+  by all raw entries, including unsupported types), and caps the total at 20,000. Category `7` is
+  the whole gallery: images and videos, newest first. Observed entry fields include `type` (`2` =
+  image, `4` = video), `path`, `name`, `fileId`, `fileSize`, `modifyDate`, `createdDate`, `isLive`,
+  `iCloud` and `isSnapshot`. Dates are converted to milliseconds (seconds are multiplied by 1000).
+- **`READTHUMBNAIL` (proc 22):** args are `quality` (u32; the client sends `80`) and the item path
+  (XDR string). The reply is `status` followed by an XDR opaque JPEG blob. The client caps the blob
+  at 8 MiB.
+- **Full files:** the client walks the item path from the root handle with standard `LOOKUP` (proc
+  3) components (rejecting `.`/`..`, empty or over-deep paths) and reads with `READ` (proc 6) in
+  64 KiB chunks. The phone's `READ` reply layout differs from RFC 1813: `status`, a **raw** 84-byte
+  `fattr3` with no post-op-attribute presence boolean, one zero `u32`, `count`, `eof`, then an
+  opaque data block padded to 65,536 bytes; only the first `count` bytes are valid. The client
+  stops on `eof`, an empty chunk, or 4 GiB.
+
+**TLS pinning note (OBSERVED):** the phone's NFS certificate is X.509 **v1** (`CN=ReadyFor`), which
+webpki/rustls rejects with `UnsupportedCertVersion`. Both `smartconnect-files` and the gallery
+client therefore use a custom verifier that checks the exact SHA-256 of the peer's DER certificate
+and verifies the TLS handshake signature directly against the pinned certificate's public key
+(`ring` plus a small DER SPKI extractor), without CA-chain, name or validity checks. The daemon
+presents its own self-signed certificate (`cert.pem`/`key.pem`) whose fingerprint it announced in
+the handshake, matching the phone's pin map.
 
 ### The advert — `ServerInfo` (OBSERVED)
 
@@ -352,10 +395,18 @@ For a clipboard image the phone sends `WsData{serviceId: 2, data: FileExSendData
 `FileExSendData { requestId:String, serviceId:int, port:int, fingerprint:String, token:String,
 text:String, autoDownload:bool, specifiedPath:bool, filePath:String, errorcode:int }`. For a
 clipboard image it carries `requestId = "5"`, `serviceId = 9` (clipboard), `port = <tcp port>`,
-`fingerprint = <fingerprint>` — `token` empty, no `fexId`, no `autoDownload`. The PC keys on
-`serviceId == 2` and connects to `phone-ip:port`, pinning `fingerprint`. (Related beans in the fex
-family: `FileExReceiveData` adds `fexId` + `token` for the receive/PC→phone direction;
-`FileExData`/`FileExPc2PhoneBeforeParamsData` are richer variants carrying `ip`/`cmd`.)
+`fingerprint = <fingerprint>` — `token` empty, no `fexId`, no `autoDownload`. For regular file
+shares (**OBSERVED** on a live device), the phone sends `ver: "1.0.0"`, `cmd: 2` (`cmd: 4` for
+shared text/URLs), inner `serviceId: 0`, `autoDownload: false`, `specifiedPath: false`,
+`errorcode: 0`, `port`, lowercase-hex `fingerprint`, and a 44-char base64 `token`, with envelope
+`serviceId: 2`, `srcServiceId: 19`. The PC keys on
+`serviceId == 2` and connects to `phone-ip:port`, pinning `fingerprint`. **PC→phone offers** use
+the same fields and shape but with inner `cmd: 1` (**OBSERVED on a live device**): the phone's
+receiver ignores an offer whose inner `cmd` is `2` (the value the phone itself sends when *it* is
+the sender) and only connects when `cmd` is `1`; envelope `serviceId: 2`, `srcServiceId: 2` works.
+(Related beans in the fex family: `FileExReceiveData` adds `fexId` + `token` for the
+receive/PC→phone direction; `FileExData`/`FileExPc2PhoneBeforeParamsData` are richer variants
+carrying `ip`/`cmd`.)
 
 ### The LAN pull protocol: HTTPS + a WebSocket of text frames (OBSERVED on a device)
 
@@ -443,12 +494,74 @@ it appears on the LAN direct path: confidentiality and server authentication the
 plus the pinned certificate (OBSERVED: the whole exchange above works with nothing else). Likewise no
 binary frame header or magic: the frames are WebSocket text messages.
 
-**Reuse for clipboard images (INFERRED).** A clipboard image's service 2 `FileExSendData` carries
-`port` + `fingerprint` (and an empty `token`) from the same `fileTransfer_SendFilesJsonAsync`
-family, so it should be pulled with the same client (`smartconnect_fex::client::pull`, or
-`smartconnect-fex pull --host … --port … --fingerprint …`). Not yet verified: whether that send
-uses the zip mode above or the direct mode behind `/downloadFile` (one request per `index`), which
-would need a small addition to the client.
+### Receiving the phone's transfers (implemented, pending live test)
+
+`smartconnect-fex pull` and the app-icon fetch still use the zip-only `pull()`. The daemon's receive
+path uses `smartconnect_fex::client::pull_files()`, which runs the same WebSocket exchange and tries
+`GET /download` first; when that route does not return a zip for the task it falls back to the
+phone's direct mode, fetching each non-directory file with
+`GET /downloadFile?taskId=<id>&token=<token>&index=<n>`. In direct mode the advertised per-file
+indexes are used when every file has a nonnegative, distinct index; otherwise the request-list
+position is used. Both modes enforce the 256 MiB transfer cap (and 2 048 files in the request);
+the daemon additionally caps a zip transfer at 512 MiB uncompressed and 5 000 files before writing.
+
+An incoming service 2 `FileExSendData` is accepted when `errorcode` is missing or `0`, `port` is
+nonzero and `fingerprint` is non-empty. Repeated adverts with the same
+`(requestId, port, serviceId)` are ignored for five minutes so one transfer is not pulled twice.
+The daemon classifies the offer as a **clipboard clip** when the inner `serviceId == 9`, or when
+`requestId == "5"` while a service 9 `PULL` is pending; every other valid advert is a regular
+"send files to PC" transfer. The pull runs in the background from the phone address the session
+came from, using the advertised fingerprint pin (INFERRED that clipboard clips use the same TLS
+server as the app-icon transfer).
+
+What happens to the bytes (all paths sanitise names, block absolute paths and `..`, keep relative
+subfolders, never overwrite an existing file — a ` (n)` suffix is added — and write atomically):
+
+| Offer kind | Where it goes | Clipboard |
+|---|---|---|
+| Regular file share | Receive folder (default `~/Downloads/Smart Connect`) | untouched |
+| Clipboard image clip (one image file) | Cached under `<cache dir>/clipboard/` | Image bytes + TIFF offered on the pasteboard |
+| Clipboard file clip (files, or an image alongside other files) | Receive folder | The saved files' `file://` URLs |
+
+Each completed transfer records its files in the daemon status (`recentFiles`, memory only) and
+emits a local `files_received` event (service `-1`); a failed pull emits `file_receive_failed`. The
+macOS app listens for these events to show a banner with **Show in Finder** and lists the receive
+folder and recent files in Settings. File names, paths and tokens are not written to the daemon
+log, and the opt-in session log redacts them (see [control socket API](../control-socket-api.md#local-events-service--1)).
+
+**Still unverified:** whether clipboard clips and "send files" offers arrive as zip or direct mode
+on a real phone, and the exact service 2 advert shape for regular phone→PC file shares. One live
+share and one clipboard image/file clip will confirm both and turn the 🟡 rows in [README.md](README.md)
+and [clipboard.md](clipboard.md) into ✅.
+
+### Sending files to the phone: PC→phone fex sender (verified on a phone)
+
+The PC is the **sender/server** here, mirroring the phone's own Go sender above. The daemon packs
+the selected files into a Store-only streaming zip, binds a fresh self-signed TLS listener on a
+random port in `[50000, 59999]`, and advertises it with a service 2 `FileExSendData` offer whose
+inner `cmd` is **1** (see above). The phone then acts as the receiver:
+
+```text
+PC → phone   svc 2 FileExSendData {"ver":"1.0.0","cmd":1,"serviceId":0,"port":P,
+             "fingerprint":"<sha256 hex>","token":"<base64>","autoDownload":false,
+             "specifiedPath":false,"errorcode":0}
+phone → PC   TLS (pin = advertised fingerprint), GET /websocket, Upgrade: websocket
+PC → phone   action:Server1001:versionNegotiation?{"version":1}
+phone → PC   ack:Server1001:versionNegotiation?{…}
+PC → phone   action:Server1002:sendRequest?{"id":"<taskId>","senderId":"<device-id>",
+             "senderName":"<pc name>","fileName":"…","fileCount":n,"mimeType":"*/*",
+             "totalSize":<zip bytes>,"file":[{"name":"…","mimeType":"…","size":…,"dir":false,"index":0},…]}
+phone → PC   ack:Server1002:sendRequest?{}
+phone → PC   (new TLS connection) GET /download?taskId=<taskId>&token=<token>
+PC → phone   200 application/zip (streamed Store-only zip; /downloadFile?index=n also works)
+phone → PC   action:Client…:status?{"taskId":"<taskId>","type":1,"reason":""}
+```
+
+Observed on a live Motorola phone (2026-12-21): with `cmd: 1` the phone connected within ~200 ms,
+requested `/download`, fetched the zip and reported `Complete` (the sender logged
+`fex-send: peer connected`, `fex-send: peer requested zip`, `finished outcome=Complete`). With
+`cmd: 2` the phone never connected and the offer timed out after 300 s. The server enforces a
+256 MiB / 2,048-file offer cap and stops after completion, failure, or the 5-minute timeout.
 
 See [clipboard.md](clipboard.md#image-and-file-clips) for the service-9 signalling that precedes this.
 
@@ -466,7 +579,9 @@ See [clipboard.md](clipboard.md#image-and-file-clips) for the service-9 signalli
 | NFS transport `SOCKET_DT2` (QUIC tunnel) | **Not needed** | Only if the PC asks for `dt2type:3`; smartconnect-linux simply won't |
 | fex LAN transport (which socket) | **Ready** | TCP to an advertised `[50000,59999]` port, OBSERVED |
 | fex pull (TLS pin, WebSocket frames, `/download` zip, `status`) | **Implemented, verified on a device** | [`fex/`](../../fex/): `smartconnect-fex` + the daemon's app-icon fetch; see [§3](#the-lan-pull-protocol-https--a-websocket-of-text-frames-observed-on-a-device) |
-| fex for clipboard images | **Client ready, not wired** | Same server family (INFERRED); zip vs `/downloadFile` mode to confirm with one image clip |
+| fex pull_files (zip + direct `/downloadFile` fallback) | **Implemented, not yet verified on a phone** | [`fex/src/client.rs`](../../fex/src/client.rs); loopback and mock tests cover direct mode; zip vs direct mode for clipboard clips is still open |
+| Phone→PC service 2 receive (files, clipboard clips, receive folder, status/events) | **Implemented, not yet verified on a phone** | [`src/file_transfer.rs`](../../src/file_transfer.rs); saves regular files, caches clipboard images and puts clipboard files/images on the pasteboard; macOS banner and Settings UI in `macapp/SmartConnectApp.swift` |
+| PC→phone file send (fex push) and drag-and-drop (service 24) | **File send implemented and verified on a phone; service 24 unused** | [`fex/src/server.rs`](../../fex/src/server.rs) serves TLS+WS+`/download`+`/downloadFile` (Store-only zip with `Range` support); wired to `send_files` in `src/file_transfer.rs` / `src/control.rs`, the menu-bar **Send** quick action, and the `SmartConnectShare.appex` Finder Share extension. Offer uses inner `cmd: 1`; verified live (phone pulled the zip and reported `Complete`). Service 24 drag-and-drop remains unused |
 
 ### Verdict: file access is implementable in pure Rust on a LAN
 
@@ -485,9 +600,12 @@ cert fingerprint and presents a self-signed cert whose fingerprint was announced
 2. **A live `serve` test.** The PC→phone server answers the phone's own `type:0` on service 168 and
    passes loopback tests, but no phone has mounted it yet. Unconfirmed on the wire: which reply
    fields the phone insists on, and whether it uses portmap.
-3. **fex for clipboard images.** The client is done (§3) but isn't wired to service 9 clips; one
-   image clip will show whether the phone serves it as a zip or through `/downloadFile`.
-4. The one still-inferred NFS literal is `PROTOCOL_TCP`/`UDP` (almost certainly `"tcp"`/`"udp"`).
+3. **Live receive test.** Service 2 offers and clipboard clips are wired end to end (§3) and pass
+   loopback/mock tests, but no real phone transfer has been observed yet. Confirm whether the phone
+   serves them as a zip or through `/downloadFile`, then mark the receive rows ✅.
+4. **Drag-and-drop (service 24).** PC→phone fex send is verified on a phone; service 24
+   drag-and-drop remains unused and unbuilt.
+5. The one still-inferred NFS literal is `PROTOCOL_TCP`/`UDP` (almost certainly `"tcp"`/`"udp"`).
 
 ### Driving the handshake by hand
 

@@ -5,11 +5,13 @@
 //! - `connect`    → `{"ok":bool,"message":…}` (dial the phone's `/readyfor/mdns`)
 //! - `disconnect` → `{"ok":bool,"message":…}`
 //! - `pair`       → `{"ok":bool,"message":…,"qr":"<svg path>"}` (fresh invite for a new phone)
+//! - `{"cmd":"dnd","on":bool}` → asks the phone to stop pushing notifications to this PC (svc 25 `cmd 6`)
+//! - `{"cmd":"send_files","paths":["/abs/path",…]}` → starts a fex server and offers the files on svc 2
 //! - `{"cmd":"watch","services":[…]}` → `{"service":N,"data":…}` per phone frame of those services;
 //!   an empty list means every phone service. Daemon-local events use the reserved id
 //!   [`crate::proto::SERVICE_LOCAL_EVENTS`] (-1) and are only sent when that id is listed, e.g.
 //!   `{"service":-1,"data":{"event":"notification_action","kind":"action",…}}`
-//!   (`notifications::click_event`).
+//!   (`notifications::click_event`) or `{"event":"files_received",…}` (`file_transfer`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -70,6 +72,26 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                     }
                 }
             }
+            if let Some(cmd) = v.get("cmd").and_then(serde_json::Value::as_str)
+                && cmd.starts_with("gallery_")
+            {
+                let reply = crate::gallery::command(&daemon, &v).await;
+                wr.write_all(format!("{reply}\n").as_bytes()).await?;
+                continue;
+            }
+            if v.get("cmd").and_then(serde_json::Value::as_str) == Some("send_files") {
+                let paths: Vec<String> = v
+                    .get("paths")
+                    .and_then(serde_json::Value::as_array)
+                    .map(|a| a.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect())
+                    .unwrap_or_default();
+                let reply = match crate::file_transfer::send_files(daemon.clone(), &paths).await {
+                    Ok(val) => val.to_string(),
+                    Err(e) => json!({ "ok": false, "message": format!("{e:#}") }).to_string(),
+                };
+                wr.write_all(format!("{reply}\n").as_bytes()).await?;
+                continue;
+            }
             let reply = json_command(&daemon, &v);
             wr.write_all(format!("{reply}\n").as_bytes()).await?;
             continue;
@@ -123,6 +145,7 @@ fn watched(services: &[i64], svc: i64) -> bool {
 
 fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
     let s = |k: &str| v.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+    let wants_sync = |v: &serde_json::Value| v.get("sync").and_then(serde_json::Value::as_bool).unwrap_or(true);
     match s("cmd") {
         "reply" => {
             let (key, text) = (s("key"), s("text"));
@@ -138,6 +161,35 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
         }
         // {"cmd":"notif_mute","pkg":"com.example","mute":true|false}: per-app mute list (no pkg: list it).
         "notif_mute" => crate::notifications::mute_command(v).to_string(),
+        // {"cmd":"dnd","on":true|false}: ask the phone to stop sending notifications to this PC.
+        "dnd" => {
+            let Some(on) = v.get("on").and_then(serde_json::Value::as_bool) else {
+                return json!({ "ok": false, "message": "dnd needs on (true or false)" }).to_string();
+            };
+            daemon.set_dnd(on);
+            json!({
+                "ok": true,
+                "message": if on { "do not disturb on" } else { "do not disturb off" },
+                "dnd": on
+            })
+            .to_string()
+        }
+        // {"cmd":"set_receive_dir","path":"/absolute/folder"}: where phone→Mac files are saved.
+        "set_receive_dir" => {
+            let path = s("path");
+            if path.is_empty() {
+                return json!({ "ok": false, "message": "set_receive_dir needs path" }).to_string();
+            }
+            match daemon.set_receive_dir(std::path::PathBuf::from(path)) {
+                Ok(dir) => json!({
+                    "ok": true,
+                    "message": "receive folder updated",
+                    "receiveDir": dir.display().to_string()
+                })
+                .to_string(),
+                Err(e) => json!({ "ok": false, "message": format!("{e:#}") }).to_string(),
+            }
+        }
         // {"cmd":"send","service":N,"data":{…}}: forward a service message to the phone.
         "send" => {
             let (Some(svc), Some(data)) = (v.get("service").and_then(serde_json::Value::as_i64), v.get("data")) else {
@@ -166,22 +218,28 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
         }
         // SMS (svc 204, see sms.rs). Requests are fire-and-forget; data lands in `sms_state`.
         "sms_state" => crate::sms::store().lock().unwrap().snapshot().to_string(),
-        "sms_threads" | "sms_thread" | "sms_send" | "sms_mark_read" if !daemon.is_connected() => {
+        "sms_send" | "sms_mark_read" if !daemon.is_connected() => {
             json!({ "ok": false, "message": "phone not connected" }).to_string()
         }
-        // {"cmd":"sms_threads"}: (re)sync SMS from the phone; returns the cached conversation list.
+        // {"cmd":"sms_threads"}: returns the cached conversation list. Unless `"sync":false`,
+        // also starts a phone sync when connected (the local backup answers immediately).
         "sms_threads" => {
-            crate::sms::request_sync(daemon);
+            if wants_sync(&v) && daemon.is_connected() {
+                crate::sms::request_sync(daemon);
+            }
             let st = crate::sms::store().lock().unwrap();
             json!({ "ok": true, "enabled": st.enabled(), "threads": st.threads() }).to_string()
         }
         // {"cmd":"sms_thread","thread":"<address or thread key>"}: cached messages, oldest first.
+        // Unless `"sync":false` and the phone is connected, also asks it to re-send its SMS list.
         "sms_thread" => {
             let key = [s("thread"), s("number")].into_iter().find(|k| !k.is_empty()).unwrap_or_default();
             if key.is_empty() {
                 return json!({ "ok": false, "message": "sms_thread needs thread" }).to_string();
             }
-            let _ = daemon.to_phone.send((crate::sms::SERVICE_MESSAGE, crate::sms::request_messages(crate::sms::KIND_SMS)));
+            if wants_sync(&v) && daemon.is_connected() {
+                let _ = daemon.to_phone.send((crate::sms::SERVICE_MESSAGE, crate::sms::request_messages(crate::sms::KIND_SMS)));
+            }
             let st = crate::sms::store().lock().unwrap();
             json!({ "ok": true, "thread": crate::sms::thread_key(key), "messages": st.thread(key) }).to_string()
         }

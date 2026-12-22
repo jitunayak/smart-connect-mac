@@ -12,6 +12,11 @@
 //!                                     <-   ack:Client1001:status
 //! ```
 //!
+//! The phone's other ("direct", unzipped) send mode serves one file per request through
+//! `GET /downloadFile?taskId=<id>&token=<token>&index=<n>`. [`pull`] asks only for `/download` (the
+//! path the app-icon transfer uses); [`pull_files`] tries `/download` and falls back to
+//! `/downloadFile` when the server answers that it has no zip for the task.
+//!
 //! If the download fails after the offer was accepted, the status goes out as type 2 (failed)
 //! instead.
 
@@ -36,6 +41,8 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const ACK_TIMEOUT: Duration = Duration::from_secs(5);
 /// Default cap on the downloaded archive.
 pub const DEFAULT_MAX_BYTES: usize = 256 * 1024 * 1024;
+/// Refuse offers listing more files than this (direct mode makes one connection per file).
+pub const MAX_FILES: usize = 2048;
 
 /// Where an offer's server is: the phone's address plus the advertised `port`, `fingerprint` and
 /// `token` (the token is sent along on `/download` as the PC does; the phone does not check it
@@ -55,9 +62,38 @@ pub struct Pulled {
     pub archive: Vec<u8>,
 }
 
+/// One file fetched in direct (`/downloadFile`) mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PulledFile {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+/// A completed pull that accepts either fex transport: `archive` is set when `/download` returned
+/// a zip, otherwise `files` holds the files fetched one by one from `/downloadFile`.
+#[derive(Debug)]
+pub struct PulledFiles {
+    pub request: SendRequest,
+    pub archive: Option<Vec<u8>>,
+    pub files: Vec<PulledFile>,
+}
+
 /// Runs the whole exchange for `offer` and returns the archive. The phone is told the transfer
 /// completed only after the archive arrived in full.
 pub async fn pull(offer: &Offer, max_bytes: usize) -> Result<Pulled> {
+    let pulled = pull_mode(offer, max_bytes, false).await?;
+    let archive = pulled.archive.context("fex transfer did not return a zip archive")?;
+    Ok(Pulled { request: pulled.request, archive })
+}
+
+/// Like [`pull`], but also handles the phone's direct send mode: when `/download` does not return
+/// a zip for this task, every file is fetched through `/downloadFile?taskId=&token=&index=`.
+/// The phone is told the transfer completed only after all bytes arrived.
+pub async fn pull_files(offer: &Offer, max_bytes: usize) -> Result<PulledFiles> {
+    pull_mode(offer, max_bytes, true).await
+}
+
+async fn pull_mode(offer: &Offer, max_bytes: usize, allow_direct: bool) -> Result<PulledFiles> {
     let config = tls::client_config(&offer.fingerprint)?;
     let addr = SocketAddr::new(offer.host, offer.port);
     let host = addr.to_string();
@@ -112,15 +148,18 @@ pub async fn pull(offer: &Offer, max_bytes: usize) -> Result<Pulled> {
 
     // The download runs on its own connection while the WebSocket stays open; keep reading the
     // WebSocket meanwhile so pings are answered.
-    let result: Result<Vec<u8>> = async {
+    let result: Result<(Option<Vec<u8>>, Vec<PulledFile>)> = async {
         if request.total_size as usize > max_bytes {
             bail!("the offered transfer ({} bytes) is over the {max_bytes}-byte limit", request.total_size);
         }
-        let download = download(addr, config, &host, &request.id, &offer.token, max_bytes);
+        if request.files.len() > MAX_FILES {
+            bail!("the offered transfer lists {} files (limit {MAX_FILES})", request.files.len());
+        }
+        let download = download(addr, config.clone(), &host, &request.id, &offer.token, max_bytes);
         tokio::pin!(download);
         let archive = loop {
             tokio::select! {
-                r = &mut download => break r?,
+                r = &mut download => break r,
                 m = ws.next() => match m {
                     Some(Ok(Message::Close(_))) | None => bail!("fex server closed the WebSocket during the download"),
                     Some(Err(e)) => return Err(e).context("fex WebSocket during the download"),
@@ -128,10 +167,20 @@ pub async fn pull(offer: &Offer, max_bytes: usize) -> Result<Pulled> {
                 },
             }
         };
-        if request.total_size > 0 && archive.len() as u64 != request.total_size {
-            bail!("downloaded {} bytes but the phone announced {}", archive.len(), request.total_size);
+        match archive {
+            Ok(archive) => {
+                if request.total_size > 0 && archive.len() as u64 != request.total_size {
+                    bail!("downloaded {} bytes but the phone announced {}", archive.len(), request.total_size);
+                }
+                Ok((Some(archive), Vec::new()))
+            }
+            Err(zip_err) if allow_direct => {
+                warn!("fex: /download did not serve a zip ({zip_err:#}); trying /downloadFile");
+                let files = download_direct(addr, config, &host, &request, &offer.token, max_bytes).await?;
+                Ok((None, files))
+            }
+            Err(e) => Err(e),
         }
-        Ok(archive)
     }
     .await;
 
@@ -146,7 +195,8 @@ pub async fn pull(offer: &Offer, max_bytes: usize) -> Result<Pulled> {
         warn!("fex: the phone did not acknowledge the completion status");
     }
     let _ = ws.close(None).await;
-    Ok(Pulled { request, archive: result? })
+    let (archive, files) = result?;
+    Ok(PulledFiles { request, archive, files })
 }
 
 /// Sends a `status` action and waits briefly for its ack; returns whether it came.
@@ -200,4 +250,75 @@ async fn download(
     })
     .await
     .context("/download timed out")?
+}
+
+/// Fetches every non-directory file of a direct-mode offer through `/downloadFile`, keeping the
+/// total within `max_bytes`.
+async fn download_direct(
+    addr: SocketAddr,
+    config: Arc<ClientConfig>,
+    host: &str,
+    request: &SendRequest,
+    token: &str,
+    max_bytes: usize,
+) -> Result<Vec<PulledFile>> {
+    if request.files.is_empty() {
+        bail!("the direct-mode offer lists no files");
+    }
+    let announced: u64 = request.files.iter().filter(|f| !f.dir).map(|f| f.size).sum();
+    if announced as usize > max_bytes {
+        bail!("the offered files ({announced} bytes) are over the {max_bytes}-byte limit");
+    }
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    // In zip offers the observed `index` is 0 for every file; a direct offer gives each file its
+    // own position. Use the advertised indexes only when they are all valid and distinct.
+    let advertised_indexes: std::collections::BTreeSet<i64> =
+        request.files.iter().map(|f| f.index).collect();
+    let use_advertised = request.files.iter().all(|f| f.index >= 0)
+        && advertised_indexes.len() == request.files.len();
+    for (position, entry) in request.files.iter().enumerate() {
+        if entry.dir {
+            continue;
+        }
+        let index = if use_advertised { entry.index as usize } else { position };
+        let remaining = max_bytes.saturating_sub(used);
+        let data = download_file(addr, config.clone(), host, &request.id, token, index, remaining).await?;
+        used += data.len();
+        if used > max_bytes {
+            bail!("the download exceeded the {max_bytes}-byte limit");
+        }
+        out.push(PulledFile { name: entry.name.clone(), data });
+    }
+    Ok(out)
+}
+
+async fn download_file(
+    addr: SocketAddr,
+    config: Arc<ClientConfig>,
+    host: &str,
+    task_id: &str,
+    token: &str,
+    index: usize,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let mut target = format!("/downloadFile?taskId={}", http::encode_query_value(task_id));
+    if !token.is_empty() {
+        target.push_str(&format!("&token={}", http::encode_query_value(token)));
+    }
+    target.push_str(&format!("&index={index}"));
+    tokio::time::timeout(DOWNLOAD_TIMEOUT, async {
+        let mut stream = tls::connect(addr, config).await?;
+        let resp = http::get(&mut stream, host, &target, max_bytes).await?;
+        if resp.status != 200 {
+            bail!("/downloadFile index {index} answered HTTP {}", resp.status);
+        }
+        if resp.body.starts_with(b"download -> taskId") || resp.body.starts_with(b"does not exist") {
+            let preview = String::from_utf8_lossy(&resp.body[..resp.body.len().min(80)]).into_owned();
+            bail!("/downloadFile index {index} failed ({:?})", preview.replace(task_id, "<task>"));
+        }
+        Ok(resp.body)
+    })
+    .await
+    .with_context(|| format!("/downloadFile index {index} timed out"))?
 }

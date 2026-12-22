@@ -15,7 +15,7 @@ cd "$ROOT"
 
 APP_NAME="SmartConnect"
 BUNDLE_ID="app.smartconnect.mac"
-VERSION="0.1.1"
+VERSION="1.2.0"
 BUILD_DIR="$ROOT/build"
 APP="$BUILD_DIR/$APP_NAME.app"
 TARGET="arm64-apple-macosx13.0"
@@ -66,9 +66,19 @@ swiftc -parse-as-library -O -swift-version 5 -target "$TARGET" \
     -o "$BUILD_DIR/$APP_NAME" \
     macapp/SmartConnectApp.swift
 
+echo "==> building Finder Share extension"
+APPEX_NAME="SmartConnectShare"
+APPEX="$APP/Contents/PlugIns/$APPEX_NAME.appex"
+swiftc -parse-as-library -application-extension -O -swift-version 5 -target "$TARGET" \
+    -framework AppKit -framework Foundation -framework UniformTypeIdentifiers \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    -o "$BUILD_DIR/$APPEX_NAME" \
+    macapp/SmartConnectShare.swift
+
 echo "==> assembling $APP"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" \
+    "$APPEX/Contents/MacOS" "$APPEX/Contents/Resources"
 cp "$BUILD_DIR/$APP_NAME" "$APP/Contents/MacOS/$APP_NAME"
 cp target/release/smartconnectd "$APP/Contents/MacOS/smartconnectd"
 [ "$WEBCAM" = 1 ] && cp target/release/smartconnect-webcam "$APP/Contents/MacOS/smartconnect-webcam"
@@ -76,20 +86,29 @@ cp "$BUILD_DIR/smartconnect-mac-helper" "$APP/Contents/MacOS/smartconnect-mac-he
 chmod +x "$APP/Contents/MacOS/"*
 cp macapp/Info.plist "$APP/Contents/Info.plist"
 cp macapp/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+cp macapp/MenuBarIcon.png macapp/MenuBarIcon@2x.png "$APP/Contents/Resources/"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+cp "$BUILD_DIR/$APPEX_NAME" "$APPEX/Contents/MacOS/$APPEX_NAME"
+chmod +x "$APPEX/Contents/MacOS/$APPEX_NAME"
+cp macapp/ShareExtensionInfo.plist "$APPEX/Contents/Info.plist"
+cp macapp/AppIcon.icns "$APPEX/Contents/Resources/AppIcon.icns"
+
 # Ad-hoc signing keeps macOS TCC and Gatekeeper happy for a local build. Sign nested executables
-# first so the outer bundle's signature covers them.
+# and app extensions first so the outer bundle's signature covers them.
 echo "==> signing (ad-hoc)"
 codesign --force --sign - --identifier "$BUNDLE_ID.helper" "$APP/Contents/MacOS/smartconnect-mac-helper"
 codesign --force --sign - --identifier "$BUNDLE_ID.daemon" "$APP/Contents/MacOS/smartconnectd"
 if [ "$WEBCAM" = 1 ]; then
     codesign --force --sign - --identifier "$BUNDLE_ID.webcam" "$APP/Contents/MacOS/smartconnect-webcam"
 fi
+codesign --force --sign - --identifier "$BUNDLE_ID.share" \
+    --entitlements "$ROOT/macapp/ShareExtension.entitlements" \
+    "$APPEX"
 codesign --force --sign - --identifier "$BUNDLE_ID" "$APP"
 codesign --verify --deep --strict "$APP"
 
-# Refresh Launch Services so the icon and bundle id are picked up after rebuilding.
+# Refresh Launch Services so the icon, bundle id, and Share extension are picked up after rebuilding.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
     -f "$APP" >/dev/null 2>&1 || true
 
@@ -101,6 +120,9 @@ if [ "$INSTALL" = 1 ]; then
     cp -R "$APP" "/Applications/$APP_NAME.app"
     xattr -dr com.apple.quarantine "/Applications/$APP_NAME.app" 2>/dev/null || true
     APP="/Applications/$APP_NAME.app"
+    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
+        -f "$APP" >/dev/null 2>&1 || true
+    pluginkit -a "$APP/Contents/PlugIns/$APPEX_NAME.appex" >/dev/null 2>&1 || true
 fi
 
 if [ "$RUN" = 1 ]; then

@@ -59,7 +59,7 @@ flowchart LR
 | `smartconnect-display` | `display/` | the daemon (when the phone starts the PC screen), the GTK app's *Display* page, the Noctalia panel, or the user | Phone as a display: captures the PC screen (and optionally its audio), sends it over WebRTC, injects the phone's touch input, shows an on-screen keyboard for the phone's keyboard button. Single instance (`$XDG_RUNTIME_DIR/smartconnect-display.lock`). |
 | `smartconnect-webcam` | `webcam/` | the daemon (`--answer`, phone tile), or the user | Phone camera as a webcam: receives WebRTC video and feeds v4l2loopback or a PipeWire camera node. Single instance (`$XDG_RUNTIME_DIR/smartconnect-webcam.lock`). |
 | `smartconnect-files` | `files/` | the GTK app's *Files* page, the Noctalia *Phone files* tile, or the user (`mount`, `list`, `serve`) | The phone's storage as a read-only FUSE mount (NFSv3 over mutual TLS to the phone, after a `cmd=1001` handshake on service 168 through the control socket), and `serve`: a local folder exported read-only to the phone on TCP 2049. Not supervised by the daemon. |
-| `smartconnect-fex` | `fex/` | the user (`fetch-app-icons`, `pull`) | Client for the phone's fex file-transfer server. The same library runs inside the daemon, which downloads the app icons on every service 17 app list. |
+| `smartconnect-fex` | `fex/` | the user (`fetch-app-icons`, `pull`) | Client for the phone's fex file-transfer server. The same library runs inside the daemon, which downloads the app icons on every service 17 app list and pulls service 2 file offers (phone→PC files and clipboard clips, with a direct `/downloadFile` fallback). |
 | `smartconnect-gui` | `gui/` | the user | GTK4/libadwaita front-end. |
 | Noctalia plugin | `noctalia-plugin/` | Noctalia Shell | Bar widget and panel. |
 | Reply window | `desktop/reply.qml` (embedded in the daemon) | the daemon, when Reply is clicked | Quickshell window that sends one `reply` command. |
@@ -94,12 +94,27 @@ starts these tasks:
 | System watcher | `reconnect.rs` | Every 5 s: detects a resume from suspend (boot-time vs monotonic clock) and LAN address changes; updates the invite addresses and nudges the reconnect loop. |
 | Bluetooth adapter watcher | `ble_connect.rs` | Read-only: nudges the reconnect loop when the adapter is powered on. Not started with `--no-ble-wake`. |
 
+Service 2 offers are handled per session by `file_transfer.rs` (called from the session loop): each
+valid phone offer starts a background fex pull that saves the files, updates `recentFiles` in
+`StatusHub` and emits a service `-1` event. Desktop-initiated sends go the other way:
+`file_transfer::send_files` prepares a fex server in `fex/src/server.rs`, advertises it as a
+service 2 `FileExSendData` offer with inner `cmd: 1`, and reports `files_sent` /
+`file_send_failed` as service `-1` events.
+
+The phone's **photo gallery** is handled by `gallery.rs`. On session start it sends a service 168
+`cmd=1001` `type:0` handshake; the phone's `type:1` reply becomes the active NFS endpoint and is
+cleared on disconnect. The `gallery_*` control commands use a small XDR/RPC client over pinned
+mutual TLS to the phone's NFS server (`READCATEGORYDIR` category 7, `READTHUMBNAIL`,
+`LOOKUP`/`READ`) and cache thumbnails/full files under the private gallery cache; `gallery_save`
+copies into the receive folder and emits `files_received` with `kind: "gallery"`. The macOS app's
+Gallery page drives these commands, with multi-select and Finder drag file promises on top.
+
 The shared state lives in `Daemon`: identity, pairing store, current invite, `StatusHub`, and these
 broadcast channels:
 
 | Channel | Capacity | Carries |
 |---|---|---|
-| `from_phone` | 256 | Every message from the phone as `(service, data)`, plus the daemon's local events on service `-1` (notification clicks, for the stream host). |
+| `from_phone` | 256 | Every message from the phone as `(service, data)`, plus the daemon's local events on service `-1` (notification clicks for the stream host, `files_received` / `file_receive_failed` for received-file banners, and `files_sent` / `file_send_failed` for outgoing transfers). |
 | `to_phone` | 32 | Messages for the phone from any desktop-side feature. |
 | `StatusHub` changes | 32 | The full status JSON after every change, for `subscribe`. |
 | `LocalClipboard` changes | 16 | Linux clipboard copies to send. |
@@ -115,8 +130,10 @@ receives, the loop:
 2. publishes `(service, data)` on `from_phone`;
 3. folds it into `StatusHub` (battery, signal, wallpaper, unread count, recent notifications);
 4. handles the few services the daemon answers inline: 0 (hello, key exchange, the phone's
-   "disconnecting" `cmd 6`), 9 (clipboard), 5 and 37 (notifications), plus two minimal acks
-   (service 1 `cmd 31`, service 16 `cmd 14`) that keep the session alive.
+   "disconnecting" `cmd 6`), 9 (clipboard, including PULL for file/image clips), 5 and 37
+   (notifications), plus two minimal acks (service 1 `cmd 31`, service 16 `cmd 14`) that keep the
+   session alive;
+5. hands service 2 offers to `file_transfer::on_service2`, which starts the background fex pull.
 
 In the other direction, anything sent on `to_phone` is wrapped in the phone's envelope (this PC's
 per-run `deviceId`, `serviceId`, `srcServiceId`, a fresh `msgId`), sent, and logged (with
@@ -128,8 +145,10 @@ flowchart LR
   IN --> FP(("from_phone"))
   IN --> ST["StatusHub"]
   IN --> INL["inline handlers<br/>0 manager · 9 clipboard · 5/37 notifications"]
+  IN --> FT["file_transfer<br/>(service 2 offers)"]
   FP --> W["watch clients<br/>(mirror, crosscontrol, display, …)"]
-  FP --> SMS["SMS store"]
+  FT -.->|"local events (service -1)"| W
+  FP --> SMS["SMS store<br/>(+ sms-cache.json)"]
   FP --> LK["PC lock"]
   FP --> HP["Hotspot"]
   FP --> CC["helper starters:<br/>Cross Control, display, webcam"]
@@ -137,7 +156,7 @@ flowchart LR
   SEND["control socket<br/>send · reply · sms_*"] --> TP(("to_phone"))
   LK --> TP
   HP --> TP
-  INL -->|"notification clicks"| TP
+  INL -->|"notification clicks, PULL"| TP
   TP --> OUT["frame to the phone"]
 ```
 
@@ -312,6 +331,53 @@ daemon only sends text after confirming it. Text crosses in both directions with
 text that crossed the link is remembered so that the daemon's own `wl-copy` isn't sent back. See
 [clipboard](protocol/clipboard.md).
 
+### Files from the phone
+
+```mermaid
+sequenceDiagram
+    participant P as Phone
+    participant D as smartconnectd
+    participant F as Phone fex server
+    participant C as Clipboard / receive folder
+    P->>D: service 9 UPDATE_NOTIFY (filelist, no text)
+    D->>P: service 9 PULL {clipId}
+    P->>D: service 2 FileExSendData (port, fingerprint)
+    D->>F: TLS pin + WebSocket, GET /download (or /downloadFile)
+    F-->>D: zip / files
+    D->>C: image → cache + pasteboard; files → receive folder + file URLs
+    D-->>C: status recentFiles + local event files_received
+```
+
+A service 2 advert is also sent directly by the phone's "send files" action (no service 9 step).
+The daemon pulls it in the background, writes sanitised collision-free files under the receive
+folder (default `~/Downloads/Smart Connect`), records them in `recentFiles` and emits a local
+`files_received` event; failures emit `file_receive_failed`. Clipboard clips use the same receiver
+and also put the image or saved file URLs on the local clipboard. See
+[file exchange](protocol/file-exchange.md#receiving-the-phones-transfers-implemented-pending-live-test).
+
+### Files to the phone
+
+```mermaid
+sequenceDiagram
+    participant U as macOS Send / Share / control socket
+    participant D as smartconnectd
+    participant S as PC fex server
+    participant P as Phone receiver
+    U->>D: {"cmd":"send_files","paths":[…]}
+    D->>S: prepare zip + TLS listener (port 50000–59999)
+    D->>P: service 2 FileExSendData {cmd: 1, port, fingerprint, token}
+    P->>S: TLS pin + GET /websocket
+    S->>P: versionNegotiation, sendRequest
+    P->>S: GET /download?taskId=…
+    S-->>P: zip stream
+    P->>S: status type 1 (Complete)
+    D-->>U: local event files_sent
+```
+
+The phone connects back to the PC's advisory port over pinned TLS, so the Mac firewall must allow
+inbound TCP `50000–59999`. See
+[file exchange](protocol/file-exchange.md#sending-files-to-the-phone-pcphone-fex-sender-verified-on-a-phone).
+
 ### Notifications
 
 ```mermaid
@@ -467,10 +533,13 @@ keeps the phone's 30 s watchdog happy. See [webcam](protocol/webcam.md) and `.no
 | Webcam lock | `$XDG_RUNTIME_DIR/smartconnect-webcam.lock` (holds the PID) | webcam |
 | App-icon fetch lock | `$XDG_RUNTIME_DIR/smartconnectd/app-icons.lock` (`flock`, one icon download at a time) | daemon, `smartconnect-fex` |
 | App-icon cache | `$XDG_CACHE_HOME/smartconnect-linux/app-icons/` (`<iconName>` from the fex download, `<pkg>.png` from the stream host) | daemon, `smartconnect-fex`, mirror; read by the GTK app |
+| Clipboard image cache | `$XDG_CACHE_HOME/smartconnect-linux/clipboard/` (macOS: `~/Library/Caches/SmartConnect/clipboard/`) | daemon; images copied on the phone before going on the clipboard |
+| Gallery cache | `$XDG_CACHE_HOME/smartconnect-linux/gallery/` (`thumbs/`, `full/`; macOS: `~/Library/Caches/SmartConnect/gallery/`), owner-only 0700/0600 with hashed names | daemon; gallery thumbnails and downloaded full media |
+| Receive folder | `~/Downloads/Smart Connect/` by default; configured in `<state dir>/receive-dir` | daemon; files shared from the phone, clipboard file clips and gallery saves |
 | Runtime files | `$XDG_RUNTIME_DIR/smartconnectd/` (`icons/`, `phone-wallpaper.*`, `reply.qml`, logs of the helpers the daemon started) | daemon |
 | Display session log | `$XDG_RUNTIME_DIR/smartconnect-display.log` (sessions started by the GTK app or the plugin) | GTK app, Noctalia plugin |
 | Display debug files | `$XDG_RUNTIME_DIR/smartconnect-display.{offer,answer}.sdp` | display |
-| State | `$XDG_DATA_HOME/smartconnect-linux/`, mode 0700 (identity, cert, keys, pairings, QR, endpoints, mute list, screencast token, and session logs with `--session-log`) | daemon, display |
+| State | `$XDG_DATA_HOME/smartconnect-linux/`, mode 0700 (identity, cert, keys, pairings, QR, endpoints, mute list, screencast token, `receive-dir`, and session logs with `--session-log`) | daemon, display |
 | Settings | `$XDG_CONFIG_HOME/smartconnect-linux/` (`display.json` shared by the GTK app, the plugin and the display helper; `gui.json` for the GTK app) | GTK app, Noctalia plugin, display |
 | Cache | `$XDG_CACHE_HOME/smartconnect/` (`apps.json`, `mirror-host.log`) | mirror, GTK app |
 

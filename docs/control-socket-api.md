@@ -9,8 +9,8 @@ that file changes.
 - [Connecting](#connecting) · [Framing](#framing) · [Replies and errors](#replies-and-errors) · [Examples](#examples)
 - [Command summary](#command-summary)
 - Commands: [`status`](#status) · [`subscribe`](#subscribe) · [`connect`](#connect) · [`disconnect`](#disconnect) ·
-  [`pair`](#pair) · [`watch`](#watch) (with [local events](#local-events-service--1)) · [`send`](#send) ·
-  [`reply`](#reply) · [`notif_mute`](#notif_mute) · [SMS commands](#sms-commands)
+  [`pair`](#pair) · [`set_receive_dir`](#set_receive_dir) · [`watch`](#watch) (with [local events](#local-events-service--1)) · [`send`](#send) ·
+  [`reply`](#reply) · [`notif_mute`](#notif_mute) · [SMS commands](#sms-commands) · [Gallery commands](#gallery-commands)
 - Objects: [the status object](#the-status-object) · [SMS objects](#sms-objects)
 - [Error messages](#error-messages)
 - [The stream host socket](#the-stream-host-socket) (`smartconnect-mirror --host`)
@@ -123,15 +123,22 @@ for line in watch:
 | [`connect`](#connect) | plain | no | `ok` + `message` |
 | [`disconnect`](#disconnect) | plain | yes (`ok:false` otherwise) | `ok` + `message` |
 | [`pair`](#pair) | plain | no | `ok` + `message` + `qr` |
+| [`set_receive_dir`](#set_receive_dir) | JSON | no | `ok` + `message` + `receiveDir` |
+| [`send_files`](#send_files) | JSON | yes | `ok` + `message` + `taskId` + `fileCount` + `totalBytes` |
 | [`watch`](#watch) | JSON | no (frames flow while connected) | `{"ok":true,"message":"watching"}`, then frames and local events (stream) |
 | [`send`](#send) | JSON | yes, except service 25 `cap` updates | `ok` + `message` |
 | [`reply`](#reply) | JSON | yes | `ok` + `message` |
 | [`notif_mute`](#notif_mute) | JSON | no | `ok` + `muted` |
 | [`sms_state`](#sms_state) | JSON | no | SMS snapshot |
-| [`sms_threads`](#sms_threads) | JSON | yes | `ok` + `enabled` + `threads` |
-| [`sms_thread`](#sms_thread) | JSON | yes | `ok` + `thread` + `messages` |
+| [`sms_threads`](#sms_threads) | JSON | no (sync needs phone) | `ok` + `enabled` + `threads` |
+| [`sms_thread`](#sms_thread) | JSON | no (sync needs phone) | `ok` + `thread` + `messages` |
 | [`sms_send`](#sms_send) | JSON | yes | `ok` + `message` + `requestId` + `to` |
 | [`sms_mark_read`](#sms_mark_read) | JSON | yes | `ok` + `message` |
+| [`gallery_list`](#gallery_list) | JSON | yes (stale cache works offline) | `ok` + `category` + `count` + `items` (+ `stale` + `message` when stale) |
+| [`gallery_thumbnail`](#gallery_thumbnail) | JSON | yes (cached thumbnail works offline) | `ok` + `path` |
+| [`gallery_file`](#gallery_file) | JSON | yes (cached full file works offline) | `ok` + `path` + `kind` + `name` + `size` |
+| [`gallery_save`](#gallery_save) | JSON | yes | `ok` + `path` + `name` + `size` |
+| [`gallery_clear`](#gallery_clear) | JSON | no | `ok` + `message` |
 
 ---
 
@@ -209,6 +216,43 @@ status object's `pairingQr` is updated too.
 The daemon rewrites the same path whenever it makes a new token, so reload the file instead of
 caching the image.
 
+### `set_receive_dir`
+
+Changes the folder phone→Mac files are saved into (regular "send files" transfers and clipboard
+file clips). The daemon creates the folder if needed, remembers the choice in
+`<state dir>/receive-dir`, and publishes it as `receiveDir` in [the status object](#the-status-object)
+so `subscribe` clients update immediately.
+
+```
+→ {"cmd":"set_receive_dir","path":"/Users/me/Downloads/Smart Connect"}
+← {"message":"receive folder updated","ok":true,"receiveDir":"/Users/me/Downloads/Smart Connect"}
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `path` | string, required | Absolute path of the folder to save received files into. Created when missing. |
+
+The default is `~/Downloads/Smart Connect` (or the `--receive-dir` / `SMARTCONNECT_RECEIVE_DIR`
+value given to `smartconnectd`). On failure the reply has `ok:false` and a message such as
+`set_receive_dir needs path`, `receive folder must be an absolute path`,
+`<path> is not a folder`, or `creating <path>: <error>`.
+
+### `send_files`
+
+Prepares an outgoing fex server for the listed absolute file and folder paths (256 MiB / 2,048 file
+limit, symlinks skipped) and advertises a service 2 `FileExSendData` offer (inner `cmd: 1`) to the
+connected phone. The server serves both `/download` (Store-only streaming zip, with `Range`
+support) and `/downloadFile` (direct per-file download), and stops after the phone reports
+completion/failure or after a 5-minute timeout. Verified live: the phone connects over pinned
+TLS, pulls the zip and reports `Complete`.
+
+```
+→ {"cmd":"send_files","paths":["/Users/you/Desktop/photo.jpg"]}
+← {"fileCount":1,"message":"offering 1 file to phone","ok":true,"taskId":"TASK…","totalBytes":12345}
+```
+
+Progress outcomes arrive as service `-1` local events (`files_sent` and `file_send_failed`).
+
 ### `watch`
 
 Streams frames received from the phone: the raw service traffic the helpers are built on.
@@ -241,6 +285,7 @@ Service ids you are likely to see (the payloads are described in the protocol pa
 |---|---|---|
 | 0 | Connection manager: hello, key exchange, `cmd 6` = the phone is disconnecting | [pairing and discovery](protocol/pairing-and-discovery.md) |
 | 1 | Screen mirroring control | [mirroring](protocol/mirroring.md) |
+| 2 | File exchange (fex): transfer offers | [file-exchange](protocol/file-exchange.md) |
 | 3 | Webcam | [webcam](protocol/webcam.md) |
 | 5, 37 | Notifications (posted, updated, removed) | [notifications](protocol/notifications.md) |
 | 9 | Clipboard | [clipboard](protocol/clipboard.md) |
@@ -252,6 +297,7 @@ Service ids you are likely to see (the payloads are described in the protocol pa
 | 25 | Device status (battery, signal, wallpaper, capabilities) | [device status and tiles](protocol/device-status-and-tiles.md) |
 | 26 | Cross Control | [Cross Control](protocol/cross-control.md) |
 | 100 | Unread message counts and Messages availability (`cmd 1018`) | [SMS](protocol/sms.md) |
+| 168 | File Station: `cmd=1001` NFS handshake and gallery browsing | [file exchange](protocol/file-exchange.md) |
 | 202 | Phone as an external display | [phone as display](protocol/phone-as-display.md) |
 | 204 | SMS | [SMS](protocol/sms.md) |
 | -1 | Not a phone service: the daemon's [local events](#local-events-service--1) | |
@@ -267,12 +313,14 @@ or come from the phone, and a watcher only receives them when it lists `-1` expl
 ← {"data":{"actionId":1,"event":"notification_action","key":"0|com.example.clock|7|null|10123","kind":"action","pkg":"com.example.clock","service":5},"service":-1}
 ```
 
-There is one event so far, `notification_action`. It is sent just before a click on a phone
-notification goes to the phone, both for clicks on the daemon's own desktop notifications and for
-click messages sent through [`send`](#send) (service 5 or 37, `cmd 0` with `event` 1 or 2). On the
-tested phone such a click makes the phone ask the PC to stream that app (service 15 `cmd 2`), and
-the stream host uses this event to recognise the request and run action buttons without a window.
-Replies (`event` 0) need no stream and produce no event.
+Events currently produced:
+
+**`notification_action`** is sent just before a click on a phone notification goes to the phone,
+both for clicks on the daemon's own desktop notifications and for click messages sent through
+[`send`](#send) (service 5 or 37, `cmd 0` with `event` 1 or 2). On the tested phone such a click
+makes the phone ask the PC to stream that app (service 15 `cmd 2`), and the stream host uses this
+event to recognise the request and run action buttons without a window. Replies (`event` 0) need no
+stream and produce no event.
 
 | Field | Meaning |
 |---|---|
@@ -282,6 +330,44 @@ Replies (`event` 0) need no stream and produce no event.
 | `key` | The phone's notification key. |
 | `actionId` | The button's `action_id`, or `null` for `"open"`. |
 | `service` | 5 or 37, the service the click goes out on. |
+
+**`files_received`** is sent after a phone→Mac file transfer (regular share or clipboard clip) has
+been saved and recorded in the status `recentFiles` list. Names and paths are the saved files, not
+the phone's original paths.
+
+```
+← {"data":{"event":"files_received","kind":"files","count":1,"names":["<file>"],"paths":["<receive-dir>/<file>"],"totalBytes":1234,"receiveDir":"<receive-dir>"},"service":-1}
+```
+
+| Field | Meaning |
+|---|---|
+| `event` | `"files_received"`. |
+| `kind` | `"files"` (regular share, saved to the receive folder), `"clipboard_files"` (saved to the receive folder and put on the clipboard as file URLs), `"clipboard_image"` (cached under `<cache dir>/clipboard/` and put on the clipboard), or `"gallery"` (saved from the phone gallery with `gallery_save`). |
+| `count` | Number of files saved. |
+| `names` | Saved names, relative to the target folder; a collision gets a ` (n)` suffix. |
+| `paths` | Absolute paths of the saved files. |
+| `totalBytes` | Sum of the saved file sizes. |
+| `receiveDir` | The configured receive folder at completion (for `clipboard_image` the actual files are under the cache dir instead). |
+
+**`file_receive_failed`** is sent when a service 2 offer cannot be pulled or saved:
+
+| Field | Meaning |
+|---|---|
+| `event` | `"file_receive_failed"`. |
+| `message` | Why the transfer failed (for example the size limit or a failed pull), without file paths or tokens. |
+
+The macOS app opens a watcher on service `-1` for these events and shows a floating banner
+with **Show in Finder** (or send status for outgoing transfers); other front-ends can use them too.
+A `files_received` event also has the same information in the next [status](#the-status-object)
+snapshot (`recentFiles`).
+
+**`files_sent`** and **`file_send_failed`** are sent when a `send_files` transfer finishes, is
+rejected by the phone, or times out:
+
+| Event | Fields |
+|---|---|
+| `files_sent` | `event`, `taskId`, `count`, `names`, `totalBytes` |
+| `file_send_failed` | `event`, `taskId`, `count`, `names`, `message` |
 
 ### `send`
 
@@ -369,8 +455,10 @@ each notification's `pkg` in the [status object](#the-status-object).
 
 The phone's Messages service (service 204). Requests to the phone are fire-and-forget: each command
 returns what the daemon **has cached right now**, and the phone's answers fill the cache a moment
-later. Poll `sms_state` or repeat the command to see new data. The cache is kept in memory only.
-Status 🟡: implemented, untested. See [Usage](usage.md#sms).
+later. Poll `sms_state` or repeat the command to see new data. The cache is mirrored to
+`<state dir>/sms-cache.json` (messages and contact names, mode 0600) and loaded when the daemon
+starts, so the first reply after a restart already has the saved conversations. Live status flags
+are refreshed by the phone on connect. Status 🟡: implemented, untested. See [Usage](usage.md#sms).
 
 #### `sms_state`
 
@@ -393,27 +481,36 @@ The whole cache. Works without a connected phone. This reply has no `ok` field.
 
 #### `sms_threads`
 
-Starts a sync and returns the cached conversations. The sync asks for the phone number, contacts,
-and all SMS from about the last 10 days. If Messages isn't enabled for this PC yet, the daemon first
-sends the "PC ready" message that enables it, and syncs again once the phone reports `enabled:true`.
+Returns the cached conversations, newest first, and — unless `"sync": false` — starts a sync when
+the phone is connected. The sync asks for the phone number, contacts, and all SMS from about the
+last 10 days. If Messages isn't enabled for this PC yet, the daemon first sends the "PC ready"
+message that enables it, and syncs again once the phone reports `enabled:true`. Works without a
+connected phone, returning the local backup.
 
 ```
-→ {"cmd":"sms_threads"}
+→ {"cmd":"sms_threads","sync":false}
 ← {"enabled":true,"ok":true,"threads":[{"address":"+15555550123","count":12,"last_body":"See you at 6","last_date":1761000000000,"name":"Alex","thread":"5555550123","unread":1}]}
 ```
 
+| Request field | Type | Meaning |
+|---|---|---|
+| `sync` | boolean, optional, default `true` | `false` reads the local cache only and sends nothing to the phone. |
+
 #### `sms_thread`
 
-Returns one conversation's cached messages, oldest first, and asks the phone to re-send its SMS list.
+Returns one conversation's cached messages, oldest first, and — unless `"sync": false` and the
+phone is connected — asks the phone to re-send its SMS list. Works without a connected phone,
+returning the local backup.
 
 ```
-→ {"cmd":"sms_thread","thread":"5555550123"}
+→ {"cmd":"sms_thread","thread":"5555550123","sync":false}
 ← {"messages":[{"id":1201,"kind":1,"message_type":1,"from":"+15555550123","to":["<own number>"],"body":"See you at 6","date":1761000000000,"read":false,"sub_id":1}],"ok":true,"thread":"5555550123"}
 ```
 
 | Request field | Type | Meaning |
 |---|---|---|
 | `thread` or `number` | string, one required | A thread key from `sms_threads`, or a phone number or sender name. Normalised to a thread key; the reply's `thread` shows the result. |
+| `sync` | boolean, optional, default `true` | `false` reads the local cache only and sends nothing to the phone. |
 
 #### `sms_send`
 
@@ -445,6 +542,83 @@ Marks one SMS as read on the phone.
 |---|---|---|
 | `id` | integer, required | A message `id` from `sms_thread` (SMS only, not MMS). |
 
+### Gallery commands
+
+The phone's photo gallery, read through File Station (service 168 `cmd=1001` handshake, then NFSv3
+plus the phone's custom `READCATEGORYDIR` / `READTHUMBNAIL` procedures over pinned mutual TLS). The
+daemon sends the handshake automatically after a session starts and reuses the connection. These
+five commands are handled asynchronously, so slow downloads don't block the control socket.
+
+Item ids are opaque strings from `gallery_list`; keep them and pass them back to the other gallery
+commands. The daemon never logs phone filenames or paths. The list is cached for 30 s; thumbnails
+and full files are cached under `$XDG_CACHE_HOME/smartconnect-linux/gallery/` (macOS:
+`~/Library/Caches/SmartConnect/gallery/`) as owner-only files with hashed names.
+
+#### `gallery_list`
+
+Lists one media category. Without a cached copy the phone must be connected; if a refresh fails
+while an earlier list is cached, the reply is `ok:true` with `stale:true` and a `message`.
+
+```
+→ {"cmd":"gallery_list","category":7,"refresh":true}
+← {"ok":true,"category":7,"count":2,"items":[{"id":"<opaque-id>","name":"<display-name>","kind":"image","size":22294,"modifiedMs":1761000000000,"createdMs":1761000000000,"live":false,"icloud":false,"snapshot":false}]}
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `category` | integer, optional, default `7` | Gallery category; the daemon accepts `0`–`8`, and `7` is the whole gallery (photos and videos, newest first). |
+| `refresh` | boolean, optional, default `false` | Bypass the 30-second in-memory list cache. |
+
+| Item field | Meaning |
+|---|---|
+| `id` | Opaque item id used by the other gallery commands. |
+| `name` | The phone's display filename (used for saving and Finder drags; not logged). |
+| `kind` | `"image"` or `"video"`. |
+| `size` | File size in bytes (may be `0` if the phone didn't report it). |
+| `modifiedMs`, `createdMs` | Timestamps in milliseconds (`0` if unknown). |
+| `live`, `icloud`, `snapshot` | Phone-reported flags (Live Photo, iCloud item, snapshot). |
+
+#### `gallery_thumbnail`
+
+Returns the local path of a JPEG thumbnail (quality 80), downloading and caching it on first use.
+
+```
+→ {"cmd":"gallery_thumbnail","id":"<opaque-id>"}
+← {"ok":true,"path":"<cache-dir>/gallery/thumbs/<hash>.jpg"}
+```
+
+#### `gallery_file`
+
+Returns the local path of the full-resolution photo or video, downloading it through NFS `LOOKUP` +
+`READ` and caching it on first use. The cache filename gets a safe extension derived from the
+display name so Finder and media players can open it.
+
+```
+→ {"cmd":"gallery_file","id":"<opaque-id>"}
+← {"ok":true,"path":"<cache-dir>/gallery/full/<hash>.jpg","kind":"image","name":"<display-name>","size":22294}
+```
+
+#### `gallery_save`
+
+Copies the full file into the configured [receive folder](#set_receive_dir) with a sanitised,
+collision-free name, records it in `recentFiles`, and sends a [`files_received`](#local-events-service--1)
+local event with `kind:"gallery"`.
+
+```
+→ {"cmd":"gallery_save","id":"<opaque-id>"}
+← {"ok":true,"path":"<receive-dir>/<name>.jpg","name":"<name>.jpg","size":22294}
+```
+
+#### `gallery_clear`
+
+Deletes the local gallery cache folder and its in-memory list cache. Does not affect files already
+saved to the receive folder or anything on the phone.
+
+```
+→ {"cmd":"gallery_clear"}
+← {"ok":true,"message":"gallery cache cleared"}
+```
+
 ## The status object
 
 Returned by `status` and streamed by `subscribe`. Fields keep this order. Optional values are `null`
@@ -468,6 +642,8 @@ when unknown.
 | `pcAddress` | string or null | This PC's address on the phone's network: the local address of the last verified phone connection. `null` until the first one; kept after a disconnect. The stream host and the phone display offer the phone WebRTC candidates on this address only (unless `SMARTCONNECT_ICE_ADDRESSES` is set). |
 | `phoneAddress` | string or null | The phone's IP address on the last verified connection (the WebSocket peer). `null` until the first one; kept after a disconnect. `smartconnect-fex fetch-app-icons` pulls the app icons from this address. |
 | `notifications` | array | Up to 30 recent phone notifications, newest first (see below). Kept in memory only. |
+| `receiveDir` | string or null | Folder where file shares and clipboard file clips from the phone are saved. Default `~/Downloads/Smart Connect`; changed with [`set_receive_dir`](#set_receive_dir), `--receive-dir` or `SMARTCONNECT_RECEIVE_DIR`. Persisted in `<state dir>/receive-dir`. |
+| `recentFiles` | array | Up to 40 recently received files, newest first, across regular shares and clipboard clips (see below). Kept in memory only. |
 
 Each entry of `notifications`:
 
@@ -482,6 +658,16 @@ Each entry of `notifications`:
 | `replyable` | bool | The app accepts free-text replies. |
 
 Notifications from muted apps are included. Custom-layout notifications aren't.
+
+Each entry of `recentFiles`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | Saved name inside the target folder (relative; a collision gets a ` (n)` suffix). |
+| `path` | string | Absolute path of the saved file. |
+| `size` | int | File size in bytes. |
+| `kind` | string | `"files"`, `"clipboard_files"` or `"clipboard_image"` (same values as the `files_received` event). |
+| `receivedAt` | int | Unix time in milliseconds when it was saved. |
 
 ## SMS objects
 
@@ -514,11 +700,13 @@ Message (in `messages`):
 | `message` | Commands | Cause |
 |---|---|---|
 | `unknown command "<x>"` | any | Unknown word, unknown `cmd`, or a JSON line without `cmd` (`<x>` is empty then). |
-| `phone not connected` | `send`, `reply`, `sms_threads`, `sms_thread`, `sms_send`, `sms_mark_read` | No phone session. |
+| `phone not connected` | `send`, `reply`, `sms_send`, `sms_mark_read` | No phone session. |
 | `not connected` | `disconnect` | No phone session. |
 | `send needs service and data` | `send` | `service` missing or not an integer, or `data` missing. |
 | `empty reply` | `reply` | `key` missing or `text` blank. |
 | `saving <path>: <error>` | `notif_mute` | The mute list couldn't be written. |
+| `set_receive_dir needs path` | `set_receive_dir` | `path` missing or empty. |
+| *(error chain)* | `set_receive_dir` | The path isn't absolute, isn't a folder, or the folder couldn't be created. |
 | `sms_thread needs thread` | `sms_thread` | Neither `thread` nor `number` given. |
 | `sms_send needs number (or known thread) and text` | `sms_send` | No recipient, an unknown thread, or blank text. |
 | `sms_mark_read needs id` | `sms_mark_read` | `id` missing or not an integer. |

@@ -209,7 +209,14 @@ async fn phone_key_exchange_gets_our_key() {
     ws.send(Message::text(phone_hello(ws_data["token"].as_str().unwrap()))).await.unwrap();
     let reply = next_json(&mut ws).await;
     let our_key = reply["data"]["device"]["key"].as_str().unwrap().to_owned();
-    assert_eq!(next_json(&mut ws).await["serviceId"], 25); // tile cap map follows the verify reply
+    // After the verify reply: the svc 25 tile cap map, then this PC's DND state (cmd 6).
+    let status = next_json(&mut ws).await;
+    assert_eq!(status["serviceId"], 25);
+    assert_eq!(status["data"]["cmd"], 1);
+    let dnd = next_json(&mut ws).await;
+    assert_eq!(dnd["serviceId"], 25);
+    assert_eq!(dnd["data"]["cmd"], 6);
+    assert_eq!(dnd["data"]["dndState"], 0);
 
     // The phone's sendSecretKey, shaped like the real phone's frame right after the verify reply.
     let phone_key = smartconnect::invite::gen_key();
@@ -254,6 +261,9 @@ async fn clipboard_nego_is_confirmed() {
     assert_eq!(status["data"]["cap"]["15"], 1, "the app streaming tile is advertised");
     #[cfg(target_os = "macos")]
     assert_eq!(status["data"]["cap"]["1"], 1, "the Screen share / Mobile desktop tile is advertised");
+    let dnd = next_json(&mut ws).await;
+    assert_eq!(dnd["serviceId"], 25);
+    assert_eq!(dnd["data"]["cmd"], 6);
 
     // Exactly what the phone sends once the PC advertises service 9.
     let nego = json!({
@@ -268,6 +278,31 @@ async fn clipboard_nego_is_confirmed() {
     assert_eq!(confirm["serviceId"], 9);
     assert_eq!(confirm["data"]["msgId"], 2);
     assert_eq!(confirm["data"]["data"]["version"], 1);
+}
+
+#[tokio::test]
+async fn dnd_toggle_is_sent_to_the_phone() {
+    let h = start().await;
+    let ws_data = scan_qr(&h);
+    let mut ws = phone_connect(&ws_data).await;
+    ws.send(Message::text(phone_hello(ws_data["token"].as_str().unwrap()))).await.unwrap();
+    let _verify = next_json(&mut ws).await;
+    let _status = next_json(&mut ws).await;
+    let _dnd = next_json(&mut ws).await;
+    // Let the session loop take its `to_phone` subscription before toggling.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    assert!(h.daemon.set_dnd(true));
+    let on = next_json(&mut ws).await;
+    assert_eq!(on["serviceId"], 25);
+    assert_eq!(on["data"]["cmd"], 6);
+    assert_eq!(on["data"]["dndState"], 1);
+    assert!(h.daemon.status.snapshot().contains("\"dnd\":true"));
+
+    h.daemon.set_dnd(false);
+    let off = next_json(&mut ws).await;
+    assert_eq!(off["data"]["cmd"], 6);
+    assert_eq!(off["data"]["dndState"], 0);
 }
 
 #[tokio::test]

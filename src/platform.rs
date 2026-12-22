@@ -83,6 +83,11 @@ pub fn notifications_socket() -> PathBuf {
     runtime_dir().join("notifications.sock")
 }
 
+/// Default folder for files sent from the phone: `~/Downloads/Smart Connect`.
+pub fn default_receive_dir() -> PathBuf {
+    home().join("Downloads").join("Smart Connect")
+}
+
 /// Where a Swift helper binary is: next to `smartconnectd` first (a bundle or a Cargo build
 /// directory), then `PATH`.
 pub fn helper_binary(name: &str) -> PathBuf {

@@ -13,7 +13,9 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
   [Screen share and Mobile desktop](#screen-share-and-mobile-desktop-tiles) ·
   [Cross Control](#cross-control) · [feature tiles](#feature-tiles-on-the-phone) · [PC lock](#pc-lock) ·
   [Hotspot](#hotspot) · [phone as display](#phone-as-an-external-display) · [webcam](#phone-as-a-webcam) ·
-  [phone files](#browsing-the-phones-files) · [sharing a PC folder](#sharing-a-pc-folder-to-the-phone-phone-browses-the-pc) ·
+  [phone files](#browsing-the-phones-files) · [photo gallery](#phone-photo-gallery) ·
+  [receiving files from the phone](#receiving-files-from-the-phone) ·
+  [sharing a PC folder](#sharing-a-pc-folder-to-the-phone-phone-browses-the-pc) ·
   [not supported](#not-supported)
 - [Command-line reference](#command-line-reference): [`smartconnectd`](#smartconnectd) ·
   [`smartconnect-mirror`](#smartconnect-mirror) · [`smartconnect-crosscontrol`](#smartconnect-crosscontrol) ·
@@ -109,10 +111,10 @@ Status: ✅ (Wi-Fi reconnect, Bluetooth LE wake, automatic reconnect)
 finds the PC over mDNS and asks it for an invite, then the phone dials the PC.
 
 **From the desktop:** the Connect/Disconnect button in the GTK app or the Noctalia panel, or the
-same buttons on the macOS app's menu-bar panel (Phone section) and its main window (*Phone* page,
+same button in the macOS app's menu-bar device card and its main window (*Phone* page,
 which also shows a dummy Motorola Edge 70 at the top of the left rail with the phone's live
 wallpaper, clock and battery — the daemon saves the wallpaper under the runtime dir; the rail holds
-the *Phone / Streams / Notifications / Settings* pages under it, like the Windows app), or:
+the *Phone / Notifications / Messages / Settings* pages under it, like the Windows app), or:
 
 ```sh
 smartconnectd connect      # prints {"message":"…","ok":true|false}
@@ -199,17 +201,26 @@ wallpaper is saved to `$XDG_RUNTIME_DIR/smartconnectd/phone-wallpaper.jpg` (or `
 
 ## Clipboard
 
-Status: ✅ text both ways · ❌ images and files
+Status: ✅ text both ways · 🟡 images and files copied on the phone (not verified on a phone yet)
 
-- Copy text on the phone and it is placed on the Linux clipboard (`wl-copy`).
-- Copy text on Linux and it is sent to the phone (`wl-paste --watch`).
-- Copies that a password manager marks as sensitive are never sent to the phone.
+- Copy text on the phone and it is placed on the local clipboard (`wl-copy` on Linux; the macOS
+  helper or `pbcopy` on macOS).
+- Copy text on Linux and it is sent to the phone (`wl-paste --watch`; on macOS the helper watches
+  the pasteboard). Copies that a password manager marks as sensitive or concealed are never sent to
+  the phone.
 - Text longer than 100,000 characters is cut to that length.
-- When you copy files or screenshots on the phone, the daemon logs them as unsupported and ignores
-  them.
+- When you copy an **image** on the phone, the daemon sends a clipboard `PULL`, pulls the file over
+  fex, caches it under `<cache dir>/clipboard/` and puts it on the local clipboard (original bytes
+  plus TIFF on macOS; `wl-copy --type image/…` on Linux).
+- When you copy one or more **files** on the phone (or an image alongside other files), they are
+  saved into the [receive folder](#receiving-files-from-the-phone) and put on the local clipboard
+  as file URLs. Streamed data only follows a valid non-text clip; text clips are never PULLed.
+- Sending **files and folders** from the PC to the phone works over the fex sender server (macOS: menu-bar **Send** or Finder **Share → Smart Connect**; any platform: `{"cmd":"send_files","paths":[…]}` on the [control socket](control-socket-api.md#send_files); see [Sending files to the phone](#sending-files-to-the-phone)). Sending clipboard images/files from the PC to the phone is not implemented.
 
-This needs `WAYLAND_DISPLAY` in the daemon's environment and a compositor with the data-control
-protocol (see [Troubleshooting](troubleshooting.md#clipboard-doesnt-sync)).
+Text sync needs `WAYLAND_DISPLAY` in the daemon's environment and a compositor with the data-control
+protocol on Linux (see [Troubleshooting](troubleshooting.md#clipboard-doesnt-sync)). On macOS it
+needs the bundled `smartconnect-mac-helper` for image/file pasteboard writes and concealed-copy
+filtering.
 
 ## Notifications
 
@@ -304,9 +315,14 @@ the GTK app has no UI yet. Needs enabling on the phone (sent automatically on th
 
 **macOS app:** the main window's *Messages* page lists the phone's SMS conversations (contact name
 when the phone sent them, last message, unread counts), shows one conversation with received/sent
-bubbles, marks its messages read when you open it, re-syncs every few seconds while the phone is
-connected, and sends a reply from the text field. Opening the page also enables Messages for this
-PC (the phone may show an allow prompt). One-time codes are one tap away: the newest received OTP
+bubbles, marks its messages read when you open it, refreshes from the local backup every few seconds
+while the phone is connected, and sends a reply from the text field. The daemon saves messages and
+contact names to `<state dir>/sms-cache.json` on every phone update and loads them at startup, so
+the list opens immediately after a restart and stays browsable while the phone is disconnected
+(sending is disabled offline). The Refresh button starts a phone sync; the periodic 5-second
+refresh only reads the local cache, so it does not re-request every SMS from the phone. Opening the
+page also enables Messages for this PC (the phone may show an allow prompt). One-time codes are one
+tap away: the newest received OTP
 shows a **Copy code** banner above the conversation, and any message carrying a code gets a small
 chip next to the timestamp that copies just the digits (turns into a green **Copied**). Code
 detection needs the keyword (`otp`, `code`, `pin`, `passcode`, `password`) within a short distance
@@ -323,14 +339,17 @@ There is also a CLI path. Use the control socket commands `sms_threads`, `sms_th
 S=$XDG_RUNTIME_DIR/smartconnectd.sock
 echo '{"cmd":"sms_threads"}' | socat - UNIX-CONNECT:$S      # starts a sync, returns what is cached
 sleep 5
-echo '{"cmd":"sms_threads"}' | socat - UNIX-CONNECT:$S      # conversations, newest first
+echo '{"cmd":"sms_threads","sync":false}' | socat - UNIX-CONNECT:$S  # cache only, no phone traffic
 echo '{"cmd":"sms_send","number":"+15555550123","text":"On my way"}' | socat - UNIX-CONNECT:$S
 ```
 
 The phone only answers once Messages is enabled for this PC. The first sync sends the "PC ready"
 message, which enables it once the phone allows it; Smart Connect also needs SMS permission on the
-phone. `sms_state` shows the phone's answer in `usable` (`enabled`, `granted`). Messages are kept in
-memory only and cover what the phone sends, about the last 10 days.
+phone. `sms_state` shows the phone's answer in `usable` (`enabled`, `granted`). Messages cover what
+the phone sends, about the last 10 days, and the local backup is kept in `<state dir>/sms-cache.json`
+(macOS: `~/Library/Application Support/SmartConnect/sms-cache.json`) so conversations are available
+immediately after a daemon restart and while the phone is offline. `sms_threads` and `sms_thread`
+accept `"sync":false` to read the backup without asking the phone.
 
 ## Screen mirroring
 
@@ -393,13 +412,13 @@ Each phone app opens in its own Linux window, titled after the app (for example
   `--app` goes through the stream host if one is running. Otherwise it streams from its own process
   and exits when its windows close.
 - **macOS app:** the phone's apps show as a **grid of launcher icons** (name under each icon;
-  hovering shows the package) in the *Streams* page of the SmartConnect window
-  (the window's left rail: dummy phone on top, then the Phone / Streams / Notifications / Settings
-  pages, like the Windows app) and in the
-  menu-bar panel's Streams card (smaller icon grid, cached icons and a search field; the circular
-  **Refresh** button asks the phone for the list again). **Clicking an icon starts that app on the
-  phone** (no separate Open button), and **Running
-  streams** lists the open streams with Close buttons. The list is cached in
+  hovering shows the package) in the *Phone* page of the SmartConnect window
+  (the window's left rail: dummy phone on top, then the Phone / Notifications / Messages / Settings
+  pages, like the Windows app), with a search field and a **Refresh** button that asks the phone
+  for the list again. **Clicking an icon starts that app on the phone** (no separate Open button),
+  and **Running streams** lists the open streams with Close buttons. The menu-bar panel does not
+  carry the app grid (only its running streams); *Mirror* and *Desktop* are the device card's round
+  actions. The list is cached in
   `~/Library/Caches/SmartConnect/apps-cache.json`, so a surface opens with the apps already in
   place and a fresh list is requested at most every 5 minutes while the phone is connected.
   Starting an app sends
@@ -524,7 +543,7 @@ handler is available:
 | Hotspot | The daemon (`nmcli`). |
 | Webcam | `smartconnect-webcam --answer`, which the daemon starts on demand. If it can't be started, the phone shows its "install the PC camera driver" message. |
 | Screen share, Mobile desktop | The stream host (Linux: only with `--extra-tiles 1`; macOS: advertised by default, answered by the menu-bar app). |
-| Clipboard sync | The daemon itself: two-way text sync with `wl-copy`/`wl-paste` (macOS: the helper or `pbcopy`/`pbpaste`). |
+| Clipboard sync | The daemon itself: two-way text sync with `wl-copy`/`wl-paste` (macOS: the helper or `pbcopy`/`pbpaste`), plus phone→PC image/file clips over service 9 PULL + fex (🟡 not yet verified on a phone). |
 
 Showing the PC's screen on the phone isn't a tile on the device page, but the phone can start it
 too; see [Started from the phone](#started-from-the-phone).
@@ -877,6 +896,97 @@ unmounted) and clears a stale one (its helper died, for example when the whole s
 line when the phone is offline or the folder couldn't be opened. This needs `fuse3` (`fusermount3`),
 like the CLI and the GTK app.
 
+## Phone photo gallery
+
+Status: ✅ verified on a phone (macOS app and daemon).
+
+The phone's gallery is browsed through the same File Station NFS service used for phone files. Open
+**Gallery** in the macOS app's main window rail, or choose **Gallery** in the menu-bar panel. The
+page loads the phone's photos and videos, newest first, as a thumbnail grid:
+
+- **Grid:** adaptive thumbnails with **All / Photos / Videos** filters, video, Live and iCloud
+  badges, item counts, and a **Refresh** button. Thumbnails download lazily (five at a time) and
+  are cached locally.
+- **Preview:** double-click a tile (or select it and press **Open**) to open the preview sheet. For
+  photos it downloads and shows the full-resolution image; for videos it shows the thumbnail with a
+  play button that downloads the file and opens it in the default player.
+- **Save to Mac:** the preview's **Save to Mac** button, or the selection bar's **Save N items to
+  Mac**, copies the full file(s) into the receive folder (default `~/Downloads/Smart Connect`) with a
+  sanitised, collision-free name, records them in **Files from phone**, raises the usual **Files**
+  banner, and offers **Show in Finder**. The phone's originals are untouched.
+- **Multi-select:** click a tile to select it, ⌘-click to toggle individual tiles, Shift-click to
+  select a range, **Select All** to select everything in the current filter, and **Esc** to clear.
+  Selected tiles get an accent border and checkmark.
+- **Drag straight to Finder:** drag any tile — or the whole selection — onto a Finder window or the
+  desktop. The drop creates the file with the phone's sanitised filename; only when Finder accepts
+  the drop does the app ask the daemon to download the full file, then copy it to the drop
+  destination. Multi-item drags stack. (A physical drag gesture should still be tried once on your
+  setup.)
+- **Offline and cache:** when the phone is disconnected, the last gallery list and cached
+  thumbnails stay visible with a **Cached** badge. New full downloads and saves need the phone.
+- **Cache and clearing:** thumbnails and full files you open/save are cached under
+  `~/Library/Caches/SmartConnect/gallery/` in owner-only folders/files (0700/0600) with hashed
+  names; phone filenames and paths are not written to the cache names or daemon logs. Clear it with
+  **Settings → Data → Clear gallery cache** or the `gallery_clear` control command. Clearing does
+  not delete files already saved to the receive folder or the phone's originals.
+- **Scripts:** the underlying [control socket](control-socket-api.md#gallery-commands) exposes
+  `gallery_list`, `gallery_thumbnail`, `gallery_file`, `gallery_save` and `gallery_clear`.
+
+## Receiving files from the phone
+
+Status: 🟡 implemented, not yet verified with a phone
+
+When the phone shares files with the PC over Smart Connect's **"send files"** flow, the phone sends
+a **service 2 fex advert**. The daemon accepts it, pulls the transfer in the background from the
+phone's advertised fex server, and saves the files into the **receive folder** — by default
+`~/Downloads/Smart Connect`. Clipboard image and file clips use the same path after a service 9
+`PULL` (see [Clipboard](#clipboard)).
+
+- **Where files go:** the receive folder, changed with `--receive-dir DIR` or
+  `SMARTCONNECT_RECEIVE_DIR` on `smartconnectd`, or with `{"cmd":"set_receive_dir","path":"…"}` on
+  the [control socket](control-socket-api.md#set_receive_dir). The choice is saved in
+  `<state dir>/receive-dir`, and the folder is created when needed.
+- **On macOS:** the menu-bar app's **Settings → Files from phone** shows the folder with
+  **Change…** and **Show folder in Finder**, plus the recent received files with **Show in Finder**.
+  Each completed transfer raises a floating **Files** banner with **Show in Finder** (and a failure
+  raises an error banner); the notification delivery setting does not hide it, only controls its
+  sound. The **Show in Finder** button or clicking the banner reveals the saved files.
+- **Names and collisions:** names are sanitised, absolute paths and `..` are rejected, relative
+  subfolders are kept, and existing files are never overwritten — a second file with the same name
+  becomes `name (1).ext`. Files are written atomically.
+- **Limits:** one transfer is capped at 256 MiB compressed/transferred (2,048 files in its offer);
+  the daemon refuses a zip that would exceed 512 MiB uncompressed or 5,000 files.
+- **Status and events:** each saved file appears in the status object's `recentFiles` (memory
+  only), and the daemon emits `files_received` / `file_receive_failed` [local events](control-socket-api.md#local-events-service--1).
+  Names, paths and tokens are never written to the daemon log.
+
+**Still unverified on a phone (🟡):** whether clipboard clips and regular "send files" offers are
+served as a zip (`/download`) or in direct `/downloadFile` mode, and the exact service 2 advert
+shape for regular shares. The client supports both modes; try one share and one copied image/file
+on the phone to confirm.
+
+## Sending files to the phone
+
+Status: ✅ verified on a phone (PC→phone fex send, macOS Share extension handoff and control
+socket).
+
+The PC runs a fex **sender server** for the transfer and advertises it with a service 2
+`FileExSendData` offer whose inner `cmd` is **1** (the phone ignores PC offers with `cmd: 2`). The
+phone connects to the advertised port over pinned TLS, fetches the streaming zip from `/download`
+(or direct files from `/downloadFile`) and reports `Complete`.
+
+- **macOS:** click **Send** in the menu-bar panel's quick actions (multi-file/folder picker), or
+  right-click files/folders in Finder → **Share → Smart Connect**. The Share extension hands the
+  selected paths to the app via `smartconnect://send`, which calls the daemon's `send_files`.
+- **Any platform / scripts:** use the [control socket](control-socket-api.md#send_files):
+  `{"cmd":"send_files","paths":["/abs/path", …]}`. The reply carries `taskId`, `fileCount` and
+  `totalBytes`; `files_sent` / `file_send_failed` arrive as service `-1` local events.
+- **Limits:** 256 MiB and 2,048 files per offer; symlinks are skipped; folders are flattened into
+  the archive with unique names. The server stops after the phone reports completion/failure or
+  after a 5-minute timeout.
+- **Firewall:** the phone connects back to the PC on a random TCP port in `[50000, 59999]`, so
+  allow that range in the PC's firewall.
+
 ## Sharing a PC folder to the phone (phone browses the PC)
 
 This is the mirror of the mount above: the **PC exports a folder** and the **phone mounts it**,
@@ -908,7 +1018,12 @@ can read everything under the shared folder (see [Security](security.md#network-
 
 - 🟡 Sharing a PC folder to the phone is built (`smartconnect-files serve`) but not yet verified with
   a phone; writing *to* the phone's storage (modifying its files) is not implemented.
-- ❌ One-shot file transfer (push/pull), and files or images on the clipboard.
+- 🟡 Receiving files, clipboard images and clipboard files **from** the phone is built (service 2
+  fex receive; macOS banner/Settings) but not yet verified on a phone.
+- ✅ Sending files and folders **to** the phone is built and live-verified (fex server; macOS
+  menu-bar **Send** and Finder **Share → Smart Connect**; control socket `send_files`). Service 24
+  drag-and-drop remains unused, and sending clipboard image/file clips from the PC is not
+  implemented.
 
 ## Command-line reference
 
@@ -933,7 +1048,8 @@ over the control socket and prints the JSON reply.
 | `--no-ble-wake` | off | Never use Bluetooth LE to wake the phone for a (re)connect. The wake only runs while the PC's Bluetooth is already on and never changes the adapter's power. With this flag a phone whose Smart Connect app is in the background reconnects only when you open the app. |
 | `--extra-tiles <SVC[=FLAGS],…>` | none | Experimental: extra feature tiles to advertise to the phone, as service ids, optionally with flags (0–255, default 1). `--extra-tiles 1` adds Screen share and Mobile desktop. A service that isn't also in the daemon's `serviceVersions` gets a warning, because its tile won't show. |
 | `--all-tiles` | off | Experimental: advertise every feature tile the phone can draw (Screen share, Mobile desktop, Webcam, Clipboard sync, App streaming, Cross Control, PC lock, Hotspot), not only the ones this build implements. Taps of unimplemented features wait about 20 s on the phone and time out; the mobile-desktop tile may trigger a screen-capture consent prompt. The macOS app has the same switch in Settings. |
-| `--session-log` | off | Record every frame exchanged with the phone under `<state dir>/sessions/`, for protocol debugging. Keys, tokens, passwords, clipboard, SMS and notification contents are redacted. |
+| `--receive-dir <DIR>` | `~/Downloads/Smart Connect` | Folder where files sent from the phone (and clipboard file clips) are saved. Created if missing; saved for later runs in `<state dir>/receive-dir` and overrides `SMARTCONNECT_RECEIVE_DIR`. On macOS the Settings page can change it too. |
+| `--session-log` | off | Record every frame exchanged with the phone under `<state dir>/sessions/`, for protocol debugging. Keys, tokens, passwords, fingerprints, file names/paths, clipboard, SMS and notification contents are redacted. |
 | `-h`, `--help` / `-V`, `--version` | | Print help or the version. |
 
 | Command | Effect |
@@ -1157,6 +1273,7 @@ Read by `smartconnectd`. The helpers it starts inherit its environment, so their
 | `SMARTCONNECT_FILES_BIN` | Full path of the `smartconnect-files` the GTK app's *Files* page starts (the daemon doesn't start it). |
 | `SMARTCONNECT_SMARTCONNECTD_BIN` | Full path of the `smartconnectd` the GTK app starts when it can't use the systemd unit, instead of the one next to `smartconnect-gui` or on `PATH`. |
 | `SMARTCONNECT_CROSS_EDGE` | Edge used when the phone's tile starts Cross Control (default `right`). |
+| `SMARTCONNECT_RECEIVE_DIR` | Folder for files sent from the phone (same as `--receive-dir`). When set, it overrides the saved `receive-dir` setting for this run and is saved; `--receive-dir` takes precedence over it. |
 | `SMARTCONNECT_BACKGROUND_ACTIONS=0` | *helper:* notification action buttons open a window. |
 | `SMARTCONNECT_MIRROR_RESIZE=1` | *helper:* resize app displays to their windows. |
 | `SMARTCONNECT_ICE_ADDRESSES` | *helper:* addresses offered for video (mirror, app streaming, phone display). |
@@ -1168,7 +1285,7 @@ Read by `smartconnectd`. The helpers it starts inherit its environment, so their
 
 | Path | Contents |
 |---|---|
-| `~/.local/share/smartconnect-linux/` | State (mode 0700): `identity.json`, `cert.pem`, `key.pem`, `paired.json`, `pairing-qr.svg`, `phone-endpoints.json`, `notif-mute.json`, `screencast-token`, and `sessions/` with `--session-log`. See [Security](security.md#data-on-disk). |
+| `~/.local/share/smartconnect-linux/` | State (mode 0700): `identity.json`, `cert.pem`, `key.pem`, `paired.json`, `pairing-qr.svg`, `phone-endpoints.json`, `notif-mute.json`, `screencast-token`, `receive-dir` (the saved receive-folder path), `sms-cache.json` (local SMS backup), and `sessions/` with `--session-log`. On macOS the same files are under `~/Library/Application Support/SmartConnect/`. See [Security](security.md#data-on-disk). |
 | `~/.config/smartconnect-linux/display.json` | Phone-as-display settings, shared by the GTK app, the Noctalia plugin and `smartconnect-display`. |
 | `~/.config/smartconnect-linux/gui.json` | GTK app preferences. |
 | `$XDG_RUNTIME_DIR/smartconnectd.sock` | Daemon control socket. |
@@ -1181,4 +1298,7 @@ Read by `smartconnectd`. The helpers it starts inherit its environment, so their
 | `$XDG_RUNTIME_DIR/smartconnectd/app-icons.lock` | Held while an app-icon download runs (daemon or `smartconnect-fex`). |
 | `~/.cache/smartconnect/` | Phone app list (`apps.json`) and the stream host log when the GTK app started it. |
 | `~/.cache/smartconnect-linux/app-icons/` | Phone app icons: `<iconName>` downloaded by the daemon (or `smartconnect-fex`) on each app list, and `<pkg>.png` saved by the stream host. Safe to delete; the next connection downloads them again. |
+| `~/.cache/smartconnect-linux/clipboard/` | Cached copies of images copied on the phone before they are put on the local clipboard. Safe to delete (macOS: `~/Library/Caches/SmartConnect/clipboard/`). |
+| `~/.cache/smartconnect-linux/gallery/` | Gallery thumbnails and opened full-resolution photos/videos, owner-only with hashed names. Safe to delete; clear from the macOS Settings page or with `gallery_clear` (macOS: `~/Library/Caches/SmartConnect/gallery/`). |
+| `~/Downloads/Smart Connect/` | Default **receive folder** for files sent from the phone, clipboard file clips and gallery saves. Change it in Settings or with `--receive-dir`. |
 | `~/.local/state/smartconnect-linux/` | GTK app: the last connected phone (`last-device.json`, `last-wallpaper.*`). |

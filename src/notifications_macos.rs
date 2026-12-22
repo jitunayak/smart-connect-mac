@@ -6,9 +6,10 @@
 //!
 //! On macOS the daemon does not implement the freedesktop notification bus. Instead it forwards
 //! each notification as one JSON line over a Unix socket to `SmartConnect.app`
-//! (`$TMPDIR/smartconnect/notifications.sock`), which shows it through
-//! `UNUserNotificationCenter`. Clicking the banner, an action button, or replying from the inline
-//! text field goes back through the daemon's control socket (`reply` / `send`).
+//! (`$TMPDIR/smartconnect/notifications.sock`), which shows it in a custom floating SwiftUI banner
+//! carrying the source app's real launcher icon. Clicking the banner, an action button, or
+//! replying from the inline text field goes back through the daemon's control socket
+//! (`reply` / `send`).
 //!
 //! When the app is not running, a plain `osascript display notification` fallback is used so the
 //! user still sees that something arrived. The fallback cannot offer actions or replies.

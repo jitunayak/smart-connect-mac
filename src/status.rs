@@ -2,8 +2,9 @@
 //! pushes over the control socket: svc 25 device status (`cmd 1` battery/signal/…, `cmd 2`
 //! wallpaper) and svc 100 `cmd 1018` unread counts. Published as JSON over `control.rs`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -40,6 +41,24 @@ pub struct PhoneStatus {
     pub phone_address: Option<String>,
     /// Recent phone notifications, newest first (memory only, never written to disk).
     pub notifications: Vec<PhoneNotification>,
+    /// Folder where files sent from the phone are saved.
+    pub receive_dir: Option<String>,
+    /// Recently received files, newest first (memory only, never written to disk).
+    pub recent_files: Vec<ReceivedFile>,
+    /// Do Not Disturb: the phone is asked to stop pushing notifications to this PC.
+    pub dnd: bool,
+}
+
+/// One file received from the phone.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceivedFile {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    /// `files`, `clipboard_files` or `clipboard_image`.
+    pub kind: String,
+    pub received_at: u64,
 }
 
 #[derive(Clone, Serialize)]
@@ -57,6 +76,7 @@ pub struct PhoneNotification {
 }
 
 const MAX_NOTIFICATIONS: usize = 30;
+const MAX_RECENT_FILES: usize = 40;
 
 pub struct StatusHub {
     state: Mutex<PhoneStatus>,
@@ -157,6 +177,29 @@ impl StatusHub {
         self.state.lock().unwrap().notifications.iter().find(|n| n.key == key).map(|n| n.service)
     }
 
+    pub fn set_receive_dir(&self, path: &Path) {
+        let dir = path.display().to_string();
+        self.update(|s| s.receive_dir = Some(dir));
+    }
+
+    pub fn set_dnd(&self, on: bool) {
+        self.update(|s| s.dnd = on);
+    }
+
+    /// Prepends received files to the recent list. `rows` are `(name, path, size)`.
+    pub fn record_received(&self, kind: &str, rows: Vec<(String, String, u64)>) {
+        let received_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        self.update(|s| {
+            for (name, path, size) in rows.into_iter().rev() {
+                s.recent_files.insert(
+                    0,
+                    ReceivedFile { name, path, size, kind: kind.to_owned(), received_at },
+                );
+            }
+            s.recent_files.truncate(MAX_RECENT_FILES);
+        });
+    }
+
     fn save_wallpaper(&self, data: &Value) {
         let (Some(b64), md5) = (data.get("wallpaper").and_then(Value::as_str), data.get("md5").and_then(Value::as_str))
         else {
@@ -224,5 +267,28 @@ mod tests {
             &json!({ "key": "0|com.example.chat|1|tag|10", "event": 2, "data": {} }),
         );
         assert!(hub.state.lock().unwrap().notifications.is_empty());
+    }
+
+    #[test]
+    fn dnd_flag_is_published_in_status() {
+        let hub = StatusHub::new(false, None, None);
+        assert!(!hub.state.lock().unwrap().dnd);
+        hub.set_dnd(true);
+        let st = hub.state.lock().unwrap();
+        assert!(st.dnd);
+        assert!(serde_json::to_value(&*st).unwrap()["dnd"].as_bool().unwrap());
+    }
+
+    #[test]
+    fn received_files_and_receive_dir_are_in_status() {
+        let hub = StatusHub::new(false, None, None);
+        hub.set_receive_dir(std::path::Path::new("/tmp/received"));
+        hub.record_received("files", vec![("a.txt".into(), "/tmp/received/a.txt".into(), 3)]);
+        hub.record_received("clipboard_image", vec![("b.png".into(), "/cache/b.png".into(), 9)]);
+        let st = hub.state.lock().unwrap();
+        assert_eq!(st.receive_dir.as_deref(), Some("/tmp/received"));
+        assert_eq!(st.recent_files.len(), 2);
+        assert_eq!(st.recent_files[0].kind, "clipboard_image");
+        assert_eq!(st.recent_files[1].name, "a.txt");
     }
 }

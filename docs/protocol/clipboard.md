@@ -2,9 +2,11 @@
 
 **Status in this project:** Text sync in both directions is implemented and verified on a device
 (phone copies appear in the Linux clipboard through `wl-copy`; Linux copies reach the phone through
-`wl-paste --watch`). File and image clips: the control plane is documented
-[below](#image-and-file-clips); the daemon recognises them and logs them, but does not fetch the
-bytes yet (the fex client exists but isn't wired to clipboard clips).
+`wl-paste --watch`). **File and image clips from the phone are implemented but not yet verified on
+a phone (🟡):** the daemon sends `PULL` for a valid non-text clip, receives the service 2 fex offer,
+pulls the bytes (zip `/download` or direct `/downloadFile` fallback) and either puts the image on
+the clipboard or saves the files and puts their file URLs on the clipboard. Sending files/images
+from the PC to the phone is not implemented.
 
 **Implementation:** [`src/clipboard.rs`](../../src/clipboard.rs), wired into the session loop in
 [`src/server.rs`](../../src/server.rs).
@@ -87,8 +89,8 @@ sequenceDiagram
 - The PC should set its own clipboard and do nothing else: no acknowledgement, SYNCED or PULL is
   expected (OBSERVED).
 - A copy of a file or image arrives as an UPDATE_NOTIFY **without** `text` (it carries file
-  metadata instead). See [Image and file clips](#image-and-file-clips); this project recognises it
-  and does not fetch it yet.
+  metadata instead). See [Image and file clips](#image-and-file-clips); this project answers a
+  valid non-text clip with PULL and fetches the bytes over fex.
 
 ### PC to phone
 
@@ -105,11 +107,12 @@ sequenceDiagram
 
 ## Image and file clips
 
-**Status in this project: not implemented** (text only). This section documents the control half,
-reconstructed from static evidence (OBSERVED unless tagged). The *bytes* do not travel on service 9
-— they move over **fex** ([file-exchange.md](file-exchange.md#3-fex--fileex-service-2)). This
-project now has a fex client (it downloads the app icons, service 17), but it is not wired to
-clipboard clips yet.
+**Status in this project: implemented, not yet verified on a phone (🟡)** for phone→PC clips. This
+section documents the control half, reconstructed from static evidence (OBSERVED unless tagged).
+The *bytes* do not travel on service 9 — they move over **fex**
+([file-exchange.md](file-exchange.md#3-fex--fileex-service-2)). The daemon's receive path is in
+[`src/file_transfer.rs`](../../src/file_transfer.rs) and the PULL logic in
+[`src/clipboard.rs`](../../src/clipboard.rs); the fex client supports both zip and direct mode.
 
 A clip that holds files or an image uses the same `UPDATE_NOTIFY` (msgId 3), but `data` carries a
 file list instead of `text`:
@@ -146,19 +149,40 @@ phone sends `PULL`, the PC pushes over fex — or the phone mounts the PC's path
 (service 30) when every `path` is non-empty. Which path a genuine PC drives is an open question for a
 capture (INFERRED).
 
-### Why this project does not pull yet
+### How this project handles image and file clips (implemented, pending live test)
 
-Receiving the bytes needs the **fex client**: TLS pinned to the advertised fingerprint, a
-WebSocket of `action`/`ack` text frames, then `GET /download` (see
-[file-exchange.md §3](file-exchange.md#the-lan-pull-protocol-https--a-websocket-of-text-frames-observed-on-a-device);
-the earlier "AES-256-GCM, per-chunk-signed" description was the cloud path, not the LAN one). That
-client exists ([`fex/`](../../fex/src/client.rs), verified on a device for app icons), and the
-service 2 `FileExSendData` that follows a PULL carries the same `port` + `fingerprint` (INFERRED to be
-the same server). What is left: send PULL, catch the service 2 advert, pull with
-`smartconnect_fex::client::pull` (or the direct `/downloadFile` mode, if clipboard sends use it),
-and put the image on the clipboard. Until then the daemon recognises an incoming image/file clip and
-logs it, but does **not** send a PULL. That is deliberate and safe: the phone simply gets no pull and
-nothing crashes.
+Receiving the bytes uses `smartconnect_fex::client::pull_files()`: TLS pinned to the advertised
+fingerprint, a WebSocket of `action`/`ack` text frames, then `GET /download`. When `/download` does
+not return a zip for the task, it falls back to the direct mode behind `/downloadFile` (one
+`index` per file). The earlier "AES-256-GCM, per-chunk-signed" description was the cloud path, not
+the LAN one. The app-icon transfer on service 17 has verified the zip client on a device; for
+clipboard clips, whether the phone serves a zip or direct mode is still unconfirmed (INFERRED to be
+the same server family).
+
+1. On an `UPDATE_NOTIFY` **without `text`**, the daemon reads `clipId` and `filelist`/`fileList`.
+   It sends `PULL` (`msgId 4`, `data: {"clipId": …}`) only when `clipId > 0` and the list has at
+   least one non-directory entry (`attr != 16`). Text clips, msgIds 13–17, empty/missing file lists
+   and directory-only clips are never PULLed.
+2. It remembers a hint for the pending clip (single image by extension or not) until the service 2
+   `FileExSendData` arrives. A `PULL_RESPONSE` with an error or a `CLOSE` clears the pending hint;
+   a later text or file clip replaces it.
+3. The service 2 advert is treated as clipboard when its inner `serviceId == 9`, or when
+   `requestId == "5"` while a PULL is pending. The daemon pulls the bytes in the background and:
+   - **one image file** → caches it under `<cache dir>/clipboard/` and puts the image (original
+     bytes plus TIFF) on the local pasteboard. On macOS that is
+     `smartconnect-mac-helper pasteboard-copy-image PATH`; on Linux `wl-copy --type image/…`.
+   - **one or more files** → saves them into the receive folder (default
+     `~/Downloads/Smart Connect`) and puts their `file://` URLs on the pasteboard
+     (`pasteboard-copy-files` via stdin JSON array on macOS, `wl-copy --type text/uri-list` on
+     Linux).
+4. The files are also recorded in the daemon status (`recentFiles`) and announced with a
+   `files_received` local event (`kind` = `clipboard_image` or `clipboard_files`); failures emit
+   `file_receive_failed`. See [file-exchange.md §3](file-exchange.md#receiving-the-phones-transfers-implemented-pending-live-test)
+   and the [control socket API](../control-socket-api.md#local-events-service--1).
+
+Because a PULL is only sent for a valid non-text file list, a text clip still never reaches the
+phone's PULL handler. One live image/file copy on a phone will confirm the advert shape and whether
+the transfer is zip or direct mode.
 
 ## Pitfalls
 

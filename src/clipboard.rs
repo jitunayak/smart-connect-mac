@@ -5,9 +5,11 @@
 //! pushes its copies after the PC's CONFIRM. Text travels inline in UPDATE_NOTIFY in both
 //! directions; neither side acks or PULLs text. Spec: `evidence-2026-10-20/clipboard-spec.md`.
 //! Never send PULL for text, msgIds 13–17, or `shareHubMountInfo` — the phone mishandles them.
-//! Image/file clips arrive as an UPDATE_NOTIFY with a `filelist` (no `text`); their bytes move over
-//! "fex" (service 2), which this daemon does not speak yet, so we recognise and log them but never
-//! PULL. See `docs/protocol/file-exchange.md` and `docs/protocol/clipboard.md`.
+//! Image/file clips arrive as an UPDATE_NOTIFY with a `filelist` (no `text`); the daemon answers a
+//! valid non-text clip with PULL (msgId 4, `data: {"clipId": …}`) and remembers the clip's hint.
+//! The bytes then come over "fex" (service 2, see [`crate::file_transfer`]). Text clips, msgIds
+//! 13–17 and clips without a usable file list are still never PULLed. See
+//! `docs/protocol/file-exchange.md` and `docs/protocol/clipboard.md`.
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -26,6 +28,8 @@ pub const SERVICE_CLIPBOARD: i64 = 9;
 const CLIP_NEGO: i64 = 1;
 const CLIP_CONFIRM: i64 = 2;
 const CLIP_UPDATE_NOTIFY: i64 = 3;
+const CLIP_PULL: i64 = 4;
+const CLIP_PULL_RESPONSE: i64 = 5;
 const CLIP_CLOSE: i64 = 7;
 /// Version the CONFIRM agrees to; the phone only checks that it is non-zero.
 const CLIP_VERSION: i64 = 1;
@@ -39,10 +43,22 @@ pub struct LocalClip {
     pub text: String,
 }
 
+/// What we remember about a file/image clip after sending PULL, until the fex service 2 advert
+/// arrives or the clip is superseded/closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipHint {
+    pub clip_id: i64,
+    /// A single image file (the common phone screenshot/copied-image case).
+    pub is_image: bool,
+    /// The non-directory file names from the phone's file list (kept in memory only).
+    pub names: Vec<String>,
+}
+
 /// Per-connection state: after a CLOSE the phone ignores us until it negotiates again.
 #[derive(Default)]
 pub struct Session {
     negotiated: bool,
+    pending_file_clip: Option<ClipHint>,
 }
 
 impl Session {
@@ -57,22 +73,55 @@ impl Session {
             }
             CLIP_UPDATE_NOTIFY => {
                 match data.pointer("/data/text").and_then(Value::as_str) {
-                    Some(text) => local.set_from_phone(text),
-                    // An image or file clip. The bytes travel over "fex" (service 2), which this
-                    // daemon does not speak yet, so we recognise the clip and log it but do NOT send
-                    // a PULL (msgId 4). That is safe: the phone simply gets no pull. Pulling a clip
-                    // we cannot receive, or pulling a *text* clip (which has no file list), is what
-                    // crashes the phone. See docs/protocol/file-exchange.md.
-                    None => describe_file_clip(&data.pointer("/data").cloned().unwrap_or(Value::Null)),
+                    Some(text) => {
+                        self.pending_file_clip = None;
+                        local.set_from_phone(text);
+                        None
+                    }
+                    // An image or file clip. The bytes travel over "fex" (service 2): ask the
+                    // phone for them with PULL (msgId 4) only when the clip has a usable file
+                    // list. Pulling a text clip (which has no file list) crashes the phone.
+                    None => {
+                        let inner = data.pointer("/data").cloned().unwrap_or(Value::Null);
+                        match file_clip_hint(&inner) {
+                            Some(hint) => {
+                                log_file_clip(&hint, &inner);
+                                let clip_id = hint.clip_id;
+                                self.pending_file_clip = Some(hint);
+                                Some(json!({ "msgId": CLIP_PULL, "data": { "clipId": clip_id } }))
+                            }
+                            None => {
+                                self.pending_file_clip = None;
+                                info!("phone sent a non-text clip without a usable file list; ignoring");
+                                None
+                            }
+                        }
+                    }
                 }
+            }
+            CLIP_PULL_RESPONSE => {
+                let error = data.pointer("/data/error").and_then(Value::as_i64).unwrap_or(0);
+                if error != 0 {
+                    warn!(error, "clipboard: phone rejected the file/image clip PULL");
+                }
+                self.pending_file_clip = None;
                 None
             }
             CLIP_CLOSE => {
                 self.negotiated = false;
+                self.pending_file_clip = None;
                 None
             }
             _ => None,
         }
+    }
+
+    pub fn pending_file_clip(&self) -> Option<ClipHint> {
+        self.pending_file_clip.clone()
+    }
+
+    pub fn take_pending_file_clip(&mut self) -> Option<ClipHint> {
+        self.pending_file_clip.take()
     }
 
     /// The UPDATE_NOTIFY that carries a Linux copy to the phone, once the phone is listening.
@@ -207,49 +256,49 @@ impl LocalClipboard {
     }
 }
 
-/// Logs what an image/file `UPDATE_NOTIFY` from the phone contains, without fetching anything.
-/// `data` is the inner `{clipId, filelist, storage}` object. We cannot receive the bytes yet
-/// (that needs a fex client; see docs/protocol/file-exchange.md), so this is informational only.
-fn describe_file_clip(data: &Value) {
+/// Extracts a usable file clip hint: a positive clipId plus at least one non-directory entry.
+fn file_clip_hint(data: &Value) -> Option<ClipHint> {
+    let clip_id = data.get("clipId").and_then(Value::as_i64).filter(|id| *id > 0)?;
     // Casing is seen as both `filelist` and `fileList` on the wire.
-    let list = data
-        .get("filelist")
-        .or_else(|| data.get("fileList"))
-        .and_then(Value::as_array);
-    let Some(list) = list else {
-        info!("phone sent a non-text clip with no file list; ignoring");
-        return;
-    };
-    let count = list.len();
-    let total: i64 = list
-        .iter()
-        .filter_map(|f| f.get("size").and_then(Value::as_i64))
-        .sum();
-    // attr: 16 = directory, 128 = normal file.
-    let dirs = list
-        .iter()
-        .filter(|f| f.get("attr").and_then(Value::as_i64) == Some(16))
-        .count();
-    let kind = if count == 1 && dirs == 0 {
-        match list[0].get("name").and_then(Value::as_str) {
-            Some(name) if is_image_name(name) => "an image",
-            _ => "a file",
+    let list = data.get("filelist").or_else(|| data.get("fileList")).and_then(Value::as_array)?;
+    if list.is_empty() {
+        return None;
+    }
+    let mut names = Vec::new();
+    for entry in list {
+        // attr: 16 = directory, 128 = normal file.
+        if entry.get("attr").and_then(Value::as_i64) == Some(16) {
+            continue;
         }
-    } else if dirs == count {
-        "folders"
+        let name = entry.get("name").and_then(Value::as_str).unwrap_or_default();
+        if !name.is_empty() {
+            names.push(name.to_owned());
+        }
+    }
+    if names.is_empty() {
+        return None;
+    }
+    let is_image = names.len() == 1 && is_image_name(&names[0]);
+    Some(ClipHint { clip_id, is_image, names })
+}
+
+fn log_file_clip(hint: &ClipHint, data: &Value) {
+    let list = data.get("filelist").or_else(|| data.get("fileList")).and_then(Value::as_array);
+    let bytes: i64 = list
+        .map(|l| l.iter().filter_map(|f| f.get("size").and_then(Value::as_i64)).sum())
+        .unwrap_or(0);
+    let kind = if hint.is_image {
+        "an image"
+    } else if hint.names.len() == 1 {
+        "a file"
     } else {
         "files"
     };
-    info!(
-        files = count,
-        bytes = total,
-        "phone copied {kind} to its clipboard; file/image clipboard is not supported yet \
-         (needs the fex transport, see docs/protocol/file-exchange.md)"
-    );
+    info!(files = hint.names.len(), bytes, "phone copied {kind} to its clipboard; requesting the fex transfer");
 }
 
 /// Whether a file name looks like an image, by extension.
-fn is_image_name(name: &str) -> bool {
+pub(crate) fn is_image_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
         ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic", ".heif", ".tif", ".tiff",
@@ -338,9 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn image_clip_is_recognised_but_never_pulled() {
-        // An UPDATE_NOTIFY with a file list and no text must not produce any reply (no PULL),
-        // because the fex transport that would receive the bytes is not implemented.
+    fn image_clip_is_pulled_and_remembered() {
         let local = LocalClipboard::new();
         let mut s = Session::default();
         s.negotiated = true;
@@ -352,9 +399,58 @@ mod tests {
                 "storage": "/storage/emulated/0"
             }
         });
-        assert!(s.handle(&img, &local).is_none(), "file clips get no reply (never PULL)");
-        // The phone's text is untouched by a file clip.
+        let pull = s.handle(&img, &local).expect("valid file/image clip must be PULLed");
+        assert_eq!(pull, json!({ "msgId": 4, "data": { "clipId": 9 } }));
+        let hint = s.pending_file_clip().unwrap();
+        assert_eq!((hint.clip_id, hint.is_image, hint.names.len()), (9, true, 1));
         assert!(local.last_synced.lock().unwrap().is_none());
+
+        // PULL_RESPONSE error clears the pending clip.
+        assert!(s.handle(&json!({ "msgId": 5, "data": { "clipId": 9, "error": 2 } }), &local).is_none());
+        assert!(s.pending_file_clip().is_none());
+
+        // CLOSE also drops any pending clip.
+        let _ = s.handle(&img, &local).unwrap();
+        assert!(s.pending_file_clip().is_some());
+        assert!(s.handle(&json!({ "msgId": 7, "data": { "code": 0, "reason": "" } }), &local).is_none());
+        assert!(s.pending_file_clip().is_none());
+    }
+
+    #[tokio::test]
+    async fn text_and_invalid_clips_are_never_pulled() {
+        let local = LocalClipboard::new();
+        let mut s = Session::default();
+        s.negotiated = true;
+        // Text clips never get a PULL.
+        assert!(s
+            .handle(&json!({ "msgId": 3, "data": { "clipId": 3, "text": "hello" } }), &local)
+            .is_none());
+        // File list casing `fileList` is accepted; directory-only lists are not PULLed.
+        let files = json!({
+            "msgId": 3,
+            "data": {
+                "clipId": 4,
+                "fileList": [ { "attr": 128, "name": "notes.txt", "path": "/x/notes.txt", "size": 5 } ],
+                "storage": "/x"
+            }
+        });
+        assert_eq!(s.handle(&files, &local).unwrap()["msgId"], 4);
+        assert_eq!(s.pending_file_clip().unwrap().is_image, false);
+        let dirs = json!({
+            "msgId": 3,
+            "data": { "clipId": 5, "filelist": [ { "attr": 16, "name": "DCIM", "path": "/x/DCIM", "size": 0 } ] }
+        });
+        assert!(s.handle(&dirs, &local).is_none());
+        assert!(s.pending_file_clip().is_none());
+        let no_id = json!({
+            "msgId": 3,
+            "data": { "clipId": 0, "filelist": [ { "attr": 128, "name": "a.txt", "size": 1 } ] }
+        });
+        assert!(s.handle(&no_id, &local).is_none());
+        // Phone-internal msgIds 13-17 are ignored and never answered.
+        for id in 13..=17 {
+            assert!(s.handle(&json!({ "msgId": id, "data": {} }), &local).is_none());
+        }
     }
 
     #[test]

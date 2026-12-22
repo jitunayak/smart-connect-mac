@@ -18,6 +18,7 @@ and open an issue. Remove personal data first: phone numbers, names, message tex
 - [The phone isn't found over Bluetooth](#the-phone-isnt-found-over-bluetooth)
 - [Feature tiles are missing or do nothing](#feature-tiles-are-missing-or-do-nothing)
 - [Clipboard doesn't sync](#clipboard-doesnt-sync)
+- [Files from the phone don't arrive](#files-from-the-phone-dont-arrive)
 - [Notifications](#notifications)
 - [Mirroring and app streaming](#mirroring-and-app-streaming)
 - [Cross Control](#cross-control)
@@ -164,10 +165,60 @@ BLE peripheral.
   print `changed`.
 - **Phone → Linux:** needs `wl-copy` and `WAYLAND_DISPLAY` too. The journal logs
   `clipboard: phone → Linux` with the character count.
-- **Never sent, by design:** copies marked sensitive by a password manager, and anything that isn't
-  text (images, files).
+- **Images and files copied on the phone (🟡 not yet verified on a phone):** the journal shows
+  `phone copied … to its clipboard; requesting the fex transfer`, then `files: fex offer received`
+  and `files: received from phone kind=clipboard_image` or `kind=clipboard_files`. An image lands on
+  the clipboard and is cached under `<cache dir>/clipboard/`; files are saved into the
+  [receive folder](usage.md#receiving-files-from-the-phone) and put on the clipboard as file URLs.
+  Missing images on macOS usually mean `smartconnect-mac-helper` next to `smartconnectd` is missing;
+  on Linux check `wl-copy` and the `WAYLAND_DISPLAY` setup above. A text clip is never PULLed.
+- **Never sent, by design:** copies marked sensitive or concealed by a password manager. Originating
+  text longer than 100,000 characters is cut short.
 - The phone only accepts clipboard updates after it has negotiated the clipboard with the PC, which
   it does at the start of each connection.
+
+## Files from the phone don't arrive
+
+- This path is **implemented but not yet verified on a phone (🟡)**. The daemon logs a service 2
+  advert as `files: fex offer received; pulling in the background` (with `clipboard=true|false` and
+  the advertised port) and a completed save as `files: received from phone` with the kind, file
+  count and total bytes — never names or paths. A failure logs `files: receive failed: <reason>`
+  and raises a **Couldn't receive files** banner in the macOS app.
+- **Where to look:** the receive folder defaults to `~/Downloads/Smart Connect`. Check `status`
+  (`receiveDir`, `recentFiles`) or the macOS app's **Settings → Files from phone**; change it with
+  `--receive-dir`, `SMARTCONNECT_RECEIVE_DIR` or the Settings picker. The daemon creates it if
+  missing.
+- **Nothing in the journal at all:** the phone did not send a service 2 offer. Confirm the phone is
+  connected and was on the same Wi-Fi while sharing; remember to allow the phone to share to the
+  PC in Smart Connect.
+- **Failed after the offer:** the transfer exceeded the limits (256 MiB / 2,048 files for the
+  offer; 512 MiB uncompressed / 5,000 files when saving) or the direct fex connection failed. Check
+  the daemon log for the reason and that the phone's app is still in the foreground. Files with
+  unsafe names are skipped with a log line.
+- **Clipboard clips:** see [Clipboard doesn't sync](#clipboard-doesnt-sync); a clipboard image/file
+  needs a service 9 `PULL` in addition to the service 2 offer.
+
+## Files sent to the phone don't arrive
+
+- **Status:** PC→phone fex send is live-verified on a phone (macOS menu-bar **Send** and Finder
+  **Share → Smart Connect**, or the control socket's `send_files`). The daemon logs the offer as
+  `files: offered transfer to phone files=… bytes=… zip_bytes=… port=…` and `-> svc 2 cmd 1`; a
+  successful transfer logs `fex-send: peer connected target="/websocket"`, `fex-send: peer requested
+  zip target="/download"` and `fex-send: finished outcome=Complete`. Never paste filenames, paths,
+  tokens or fingerprints into a public issue.
+- **Offer times out (no `peer connected`):** the phone never connected to the PC's fex port. Check
+  that the phone and Mac are on the same Wi-Fi (not guest/client isolation), the Smart Connect app
+  is in the foreground / allowed to receive files, and the Mac firewall allows inbound TCP
+  `50000–59999`. On macOS check System Settings → Network → Firewall. An old offer with inner
+  `cmd: 2` is ignored by the phone; this build sends `cmd: 1`.
+- **The Finder Share menu has no Smart Connect entry:** the Share extension must be registered —
+  reinstall the app (`./macapp/build.sh --install`), then relaunch Finder or log out/in if needed.
+  The extension only hands file paths to the app via `smartconnect://send`; the app then calls
+  `send_files`. If the app warns *Connect your phone first*, connect the phone and retry.
+- **`files_sent` / `file_send_failed`:** a failure logs the reason and raises a **Couldn't send
+  files** banner in the macOS app. Check the [send limits](usage.md#sending-files-to-the-phone)
+  (256 MiB / 2,048 files per offer; symlinks skipped) and the `send_files` reply on the control
+  socket for `phone not connected` or `no files selected`.
 
 ## Notifications
 
@@ -386,8 +437,9 @@ text, network names), so read and redact them before you share anything.
 | Phone | See [Phone-side debug logs](#phone-side-debug-logs). |
 
 Session logs are off unless the daemon runs with `--session-log`. They leave out keys, tokens,
-passwords, clipboard text, SMS and notification contents and the wallpaper, but they still hold the
-phone's ids, its app list, network details and the input you sent to the phone. See
+passwords, fingerprints, clipboard text, file names and paths, SMS and notification contents and the
+wallpaper, but they still hold the phone's ids, its app list, network details and the input you sent
+to the phone. See
 [Security](security.md#session-logs) before you share one. They are never rotated, so delete old
 ones whenever you like.
 

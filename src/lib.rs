@@ -17,6 +17,8 @@ pub mod ble_connect;
 pub mod clipboard;
 pub mod control;
 pub mod discovery;
+pub mod file_transfer;
+pub mod gallery;
 #[cfg(target_os = "linux")]
 #[path = "helpers_linux.rs"]
 pub mod helpers;

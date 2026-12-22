@@ -13,7 +13,7 @@ pub const SERVICE_DEVICE_PAIRED: i64 = 19;
 /// it and only brings a service up when the PC lists it (no entry for 9 = no clipboard NEGO), so
 /// list only services the daemon answers. Versions are the Windows 09.0.3.013 values.
 pub fn service_versions() -> Value {
-    json!({ "0": 3, "1": 10, "3": 3, "9": 4, "13": 1, "15": 16, "22": 2, "25": 1, "26": 1, "202": 1 })
+    json!({ "0": 3, "1": 10, "2": 5, "3": 3, "9": 4, "13": 1, "15": 16, "22": 2, "25": 1, "26": 1, "202": 1 })
 }
 
 /// Per-service capability levels advertised as `device.caps` (Windows sends 3 for clipboard).
@@ -130,6 +130,16 @@ pub fn device_status_msg(device_name: &str, battery: i64, overrides: &serde_json
         "deviceName": device_name,
         "realDeviceName": device_name,
         "model": crate::platform::product_model(),
+    })
+}
+
+/// Svc 25 `cmd 6` payload: this PC's do-not-disturb state. A non-zero `dndState` puts this PC on
+/// the phone's DND list and stops it pushing notifications here; zero clears it.
+pub fn dnd_state_msg(on: bool) -> Value {
+    json!({
+        "ver": "1",
+        "cmd": 6,
+        "dndState": if on { 1 } else { 0 },
     })
 }
 
