@@ -15,7 +15,7 @@ cd "$ROOT"
 
 APP_NAME="SmartConnect"
 BUNDLE_ID="app.smartconnect.mac"
-VERSION="1.2.0"
+VERSION="2.0.0"
 BUILD_DIR="$ROOT/build"
 APP="$BUILD_DIR/$APP_NAME.app"
 TARGET="arm64-apple-macosx13.0"
