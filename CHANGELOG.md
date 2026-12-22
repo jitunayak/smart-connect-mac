@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The README's
 [feature matrix](README.md#feature-status) shows what is verified on a real phone.
 
+## [Unreleased]
+
+### Fixed
+
+- macOS app: the **floating call card** (incoming and ongoing) no longer shows hard black edges
+  around its rounded corners, uses a clear border instead of green/secondary outlines, and uses
+  native Liquid Glass on macOS 26+ (with the ultra-thin material fallback).
+
 ## [2.1.0] - 2026-12-22
 
 ### Fixed

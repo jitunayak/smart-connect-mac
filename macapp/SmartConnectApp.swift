@@ -457,7 +457,7 @@ private struct CallPanelContent: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
-        .background(CallCardBackground(edgeColor: .green))
+        .background(CallCardBackground())
     }
 
     /// The ongoing bar: avatar, name, live duration, red End circle.
@@ -481,7 +481,7 @@ private struct CallPanelContent: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
-        .background(CallCardBackground(edgeColor: .secondary))
+        .background(CallCardBackground())
     }
 
     /// The round phone button (nil action → no button; unknown dialer labels fall back in rows).
@@ -504,16 +504,24 @@ private struct CallPanelContent: View {
     }
 }
 
-/// Vibrancy background with the colored edge the call banners carry.
+/// Liquid Glass background for the call banners: native Liquid Glass on macOS 26+, vibrant
+/// material on older releases, with a clear (invisible) edge instead of an opaque outline. The
+/// shadow comes from the panel's own `hasShadow` (a system shadow); drawing a SwiftUI `.shadow`
+/// on top of it makes the window-shadow mask include the semi-transparent shadow pixels, which
+/// shows up as a hard black outline around the rounded card.
 private struct CallCardBackground: View {
-    let edgeColor: Color
+    private let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 26, style: .continuous)
-            .fill(.ultraThinMaterial)
-            .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .strokeBorder(edgeColor.opacity(0.55), lineWidth: 1))
-            .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
+        Group {
+            if #available(macOS 26.0, *) {
+                Color.clear
+                    .glassEffect(.regular, in: shape)
+            } else {
+                shape.fill(.ultraThinMaterial)
+            }
+        }
+        .overlay(shape.strokeBorder(Color.clear, lineWidth: 1))
     }
 }
 
@@ -3801,7 +3809,7 @@ private struct GlassGroup<Content: View>: View {
 
 extension View {
     @ViewBuilder
-    fileprivate func homeGlassID(_ id: HomeTile, in namespace: Namespace.ID) -> some View {
+    fileprivate func homeGlassID<ID: Hashable & Sendable>(_ id: ID, in namespace: Namespace.ID) -> some View {
         if #available(macOS 26.0, *) {
             glassEffectID(id, in: namespace)
                 .glassEffectTransition(.matchedGeometry)
@@ -3878,20 +3886,50 @@ private struct HomeBackdrop: View {
     }
 }
 
+/// Non-tile destinations reachable from the Home header and the menu bar. They expand into the
+/// same in-place glass pane as a bento tile, so the main window stays on one screen with no rail.
+private enum HomeSection: Hashable, Sendable {
+    case phone, messages, settings
+
+    var title: String {
+        switch self {
+        case .phone: return "Phone"
+        case .messages: return "Messages"
+        case .settings: return "Settings"
+        }
+    }
+}
+
+private enum HomePane: Hashable, Sendable {
+    case tile(HomeTile)
+    case section(HomeSection)
+
+    var title: String {
+        switch self {
+        case .tile(let tile): return tile.title
+        case .section(let section): return section.title
+        }
+    }
+}
+
 /// Home page: the bento dashboard. Tapping a tile expands it in place; the back button returns to
-/// the grid.
+/// the grid. Phone, Messages and Settings use the same pane, opened from the header or menu bar.
 struct HomeView: View {
-    private var _expanded: State<HomeTile?> = State(initialValue: nil)
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _bridge: ObservedObject<WindowActionBridge> = ObservedObject(wrappedValue: WindowActionBridge.shared)
+    private var _expanded: State<HomePane?> = State(initialValue: nil)
+    private var _showPairing: State<Bool> = State(initialValue: false)
     private var _ns: Namespace = Namespace()
-    private var expanded: HomeTile? { _expanded.wrappedValue }
+    private var expanded: HomePane? { _expanded.wrappedValue }
 
     var body: some View {
         let namespace = _ns.wrappedValue
         ZStack {
             HomeBackdrop()
             GlassGroup(spacing: 16) {
-                if let tile = expanded {
-                    HomeExpandedPane(tile: tile, namespace: namespace) {
+                if let pane = expanded {
+                    HomeExpandedPane(pane: pane, namespace: namespace) {
                         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
                             _expanded.wrappedValue = nil
                         }
@@ -3901,7 +3939,7 @@ struct HomeView: View {
                 } else {
                     HomeDashboard(namespace: namespace) { tile in
                         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
-                            _expanded.wrappedValue = tile
+                            _expanded.wrappedValue = .tile(tile)
                         }
                     }
                     .padding(18)
@@ -3910,6 +3948,48 @@ struct HomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(isPresented: _showPairing.projectedValue) {
+            PairingView(payload: daemon.status?.pairingPayload)
+                .frame(width: 460, height: 560)
+        }
+        .onAppear {
+            consumeRequestedSection()
+            consumePairingRequest()
+        }
+        .onChange(of: _bridge.wrappedValue.requestedSection) { _ in consumeRequestedSection() }
+        .onChange(of: _bridge.wrappedValue.requestedPairing) { _ in consumePairingRequest() }
+        .onChange(of: daemon.status?.connected) { connected in
+            if connected == true, _showPairing.wrappedValue {
+                _showPairing.wrappedValue = false
+            }
+        }
+    }
+
+    /// The menu-bar rows and header buttons route through the window bridge: map the old page
+    /// indexes onto the Home panes (0 = back to the dashboard).
+    private func consumeRequestedSection() {
+        guard let requested = _bridge.wrappedValue.requestedSection else { return }
+        _bridge.wrappedValue.requestedSection = nil
+        let target: HomePane?
+        switch requested {
+        case 1: target = .section(.phone)
+        case 2: target = .tile(.notifications)
+        case 3: target = .section(.messages)
+        case 4: target = .tile(.gallery)
+        case 5: target = .section(.settings)
+        default: target = nil
+        }
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            _expanded.wrappedValue = target
+        }
+    }
+
+    /// Pairing requests from the menu bar open the QR sheet from the main screen, whatever pane is
+    /// showing.
+    private func consumePairingRequest() {
+        guard _bridge.wrappedValue.requestedPairing else { return }
+        _bridge.wrappedValue.requestedPairing = false
+        _showPairing.wrappedValue = true
     }
 }
 
@@ -4431,6 +4511,22 @@ private struct HomeHeader: View {
         }
         .buttonStyle(.borderless)
         .help("Phone details")
+        Button {
+            WindowActionBridge.shared.openSection(3)
+        } label: {
+            Image(systemName: "ellipsis.message")
+                .font(.system(size: 13, weight: .medium))
+        }
+        .buttonStyle(.borderless)
+        .help("Messages")
+        Button {
+            WindowActionBridge.shared.openSection(5)
+        } label: {
+            Image(systemName: "gearshape")
+                .font(.system(size: 13, weight: .medium))
+        }
+        .buttonStyle(.borderless)
+        .help("Settings")
     }
 
     private func headerAction(icon: String, label: String, selected: Bool,
@@ -4456,17 +4552,17 @@ private struct HomeHeader: View {
     }
 }
 
-/// The expanded view for one Home tile, with a glass back button and the full page content.
+/// The expanded view for one Home tile or section, with a glass back button and the full content.
 private struct HomeExpandedPane: View {
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
 
-    let tile: HomeTile
+    let pane: HomePane
     let namespace: Namespace.ID
     let onBack: () -> Void
 
-    init(tile: HomeTile, namespace: Namespace.ID, onBack: @escaping () -> Void) {
-        self.tile = tile
+    init(pane: HomePane, namespace: Namespace.ID, onBack: @escaping () -> Void) {
+        self.pane = pane
         self.namespace = namespace
         self.onBack = onBack
     }
@@ -4486,26 +4582,32 @@ private struct HomeExpandedPane: View {
                     .keyboardShortcut(.escape, modifiers: [])
                     Spacer()
                 }
-                Text(tile.title)
+                Text(pane.title)
                     .font(.headline)
                     .lineLimit(1)
             }
             Group {
-                switch tile {
-                case .apps:
+                switch pane {
+                case .tile(.apps):
                     appsContent
-                case .gallery:
+                case .tile(.gallery):
                     GalleryView(embedded: true)
-                case .send:
+                case .tile(.send):
                     SendFilesHomeView()
-                case .notifications:
+                case .tile(.notifications):
                     NotificationsView(embedded: true)
+                case .section(.phone):
+                    PhoneView()
+                case .section(.messages):
+                    MessagesView(embedded: true)
+                case .section(.settings):
+                    SettingsView(embedded: true)
                 }
             }
             .padding(10)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .glassSurface(cornerRadius: 24)
-            .homeGlassID(tile, in: namespace)
+            .homeGlassID(pane, in: namespace)
         }
     }
 
@@ -4664,148 +4766,13 @@ private struct SendFilesHomeView: View {
     }
 }
 
-/// The compact device card at the top of the main window's rail.
-private struct SidebarDeviceCard: View {
-    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
-    private var daemon: DaemonClient { _daemon.wrappedValue }
-
-    private var connected: Bool { daemon.status?.connected == true }
-
-    private var deviceName: String {
-        let name = daemon.status?.name ?? ""
-        if !name.isEmpty { return name }
-        let model = daemon.status?.model ?? ""
-        if !model.isEmpty { return model }
-        return "Smart Connect"
-    }
-
-    private var wallpaper: NSImage? {
-        guard let raw = daemon.status?.wallpaper else { return nil }
-        let path = raw.split(separator: "?").first.map(String.init) ?? raw
-        return NSImage(contentsOfFile: path)
-    }
-
-    var body: some View {
-        let s = daemon.status
-        HStack(spacing: 10) {
-            ZStack {
-                if let wallpaper {
-                    Image(nsImage: wallpaper)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                } else {
-                    PhoneOutlineGlyph(active: connected)
-                        .scaleEffect(0.66)
-                }
-            }
-            .frame(width: 26, height: 44)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.7))
-            VStack(alignment: .leading, spacing: 3) {
-                Text(deviceName)
-                    .font(.system(.callout, design: .default, weight: .semibold))
-                    .lineLimit(1)
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(connected ? Color.green : Color.secondary.opacity(0.55))
-                        .frame(width: 6, height: 6)
-                    Text(connected ? "Connected"
-                         : (s?.paired == true ? "Not connected" : "Not paired"))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(9)
-        .glassSurface(cornerRadius: 14,
-                      tint: connected ? HomeTile.apps.tint.opacity(0.18) : nil)
-    }
-}
-
 struct MainWindow: View {
-    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
-    private var daemon: DaemonClient { _daemon.wrappedValue }
-    private var _section: State<Int> = State(initialValue: 0)
-    private var _bridge: ObservedObject<WindowActionBridge> = ObservedObject(wrappedValue: WindowActionBridge.shared)
-
     var body: some View {
-        // Windows-style layout: a glass rail on the left and the bento Home (or a rail page) on
-        // the right. The outer material still draws under the hidden title bar; Home adds its own
-        // colour wash so the glass tiles have depth, while the other pages keep the opaque pane.
-        HStack(alignment: .top, spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                SidebarDeviceCard()
-                    .padding(.top, 42) // clears the traffic lights (full-size content view)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 8)
-                navItem(0, icon: "house.fill", label: "Home")
-                navItem(1, icon: "iphone", label: "Phone")
-                navItem(2, icon: "bell", label: "Notifications")
-                navItem(3, icon: "ellipsis.message", label: "Messages")
-                navItem(4, icon: "photo.on.rectangle", label: "Gallery")
-                navItem(5, icon: "gearshape", label: "Settings")
-                Spacer()
-            }
-            .frame(width: 232)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .background(.thinMaterial)
-            .padding(.bottom, 4)
-
-            Divider().opacity(0.25)
-
-            Group {
-                switch _section.wrappedValue {
-                case 0: HomeView()
-                case 1: PhoneView()
-                case 2: NotificationsView()
-                case 3: MessagesView()
-                case 4: GalleryView()
-                default: SettingsView()
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Color(nsColor: .windowBackgroundColor).opacity(_section.wrappedValue == 0 ? 0 : 1))
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.ultraThinMaterial)
-        .onAppear { consumeRequestedSection() }
-        .onChange(of: _bridge.wrappedValue.requestedSection) { _ in consumeRequestedSection() }
-    }
-
-    /// The menu panel's "Settings…" row asks the window to switch pages before it comes forward.
-    private func consumeRequestedSection() {
-        guard let requested = _bridge.wrappedValue.requestedSection else { return }
-        _section.wrappedValue = requested
-        _bridge.wrappedValue.requestedSection = nil
-    }
-
-    private func navItem(_ tag: Int, icon: String, label: String) -> some View {
-        let selected = _section.wrappedValue == tag
-        return Button {
-            _section.wrappedValue = tag
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 13))
-                    .frame(width: 18)
-                Text(label)
-                    .font(.system(.body, design: .default, weight: .medium))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.vertical, 7)
-            .padding(.horizontal, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.03))
-            )
-            .foregroundStyle(selected ? Color.accentColor : Color.primary.opacity(0.8))
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 10)
+        // Single-screen layout: the glass bento Home fills the window; its header and panes carry
+        // Phone, Messages and Settings, so there is no sidebar/rail.
+        HomeView()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.ultraThinMaterial)
     }
 }
 
@@ -4884,7 +4851,6 @@ struct PhoneView: View {
     private var _host: ObservedObject<StreamHost> = ObservedObject(wrappedValue: StreamHost.shared)
     private var host: StreamHost { _host.wrappedValue }
     private var _showPairing: State<Bool> = State(initialValue: false)
-    private var _bridge: ObservedObject<WindowActionBridge> = ObservedObject(wrappedValue: WindowActionBridge.shared)
 
     var body: some View {
         ScrollView {
@@ -4983,8 +4949,6 @@ struct PhoneView: View {
             PairingView(payload: daemon.status?.pairingPayload)
                 .frame(width: 460, height: 560)
         }
-        .onAppear { consumePairingRequest() }
-        .onChange(of: _bridge.wrappedValue.requestedPairing) { _ in consumePairingRequest() }
         // Once the scanned phone connects, the QR has done its job: close the sheet instead of
         // leaving it up until the user finds Done.
         .onChange(of: daemon.status?.connected) { connected in
@@ -4992,13 +4956,6 @@ struct PhoneView: View {
                 _showPairing.wrappedValue = false
             }
         }
-    }
-
-    /// The menu-bar Pair action routes through the window bridge: switch to Phone and show the QR.
-    private func consumePairingRequest() {
-        guard _bridge.wrappedValue.requestedPairing else { return }
-        _bridge.wrappedValue.requestedPairing = false
-        _showPairing.wrappedValue = true
     }
 }
 
@@ -5486,8 +5443,13 @@ struct SMSMsg: Hashable {
 /// `sms_threads` / `sms_thread` / `sms_send` / `sms_mark_read` control commands. MMS bodies are
 /// included; media parts are not shown yet.
 struct MessagesView: View {
+    let embedded: Bool
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
+
+    init(embedded: Bool = false) {
+        self.embedded = embedded
+    }
 
     private var _threads: State<[[String: Any]]> = State(initialValue: [])
     private var threads: [[String: Any]] { _threads.wrappedValue }
@@ -5516,7 +5478,9 @@ struct MessagesView: View {
     private var bodyLayout: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Messages").font(.title2.bold())
+                if !embedded {
+                    Text("Messages").font(.title2.bold())
+                }
                 Spacer()
                 if let message = error, !message.isEmpty {
                     Text(message).font(.caption).foregroundStyle(.orange)
@@ -5544,7 +5508,7 @@ struct MessagesView: View {
             .frame(minHeight: 340)
             .frame(maxHeight: .infinity)
         }
-        .padding(8)
+        .padding(embedded ? 0 : 8)
         .onAppear { Task { await refreshThreads(sync: true); await refreshThread(sync: false) } }
         .onChange(of: daemon.status?.connected == true) { connected in
             guard connected else { return }
@@ -7616,9 +7580,14 @@ struct UpdatePromptView: View {
 }
 
 struct SettingsView: View {
+    let embedded: Bool
     @ObservedObject private var updates = UpdateChecker.shared
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
+
+    init(embedded: Bool = false) {
+        self.embedded = embedded
+    }
     private var _launchAtLogin: State<Bool> = State(initialValue: SMAppService.mainApp.status == .enabled)
     private var launchAtLogin: Bool {
         get { _launchAtLogin.wrappedValue }
@@ -7949,7 +7918,8 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(8)
+        .scrollContentBackground(.hidden)
+        .padding(embedded ? 0 : 8)
     }
 }
 
