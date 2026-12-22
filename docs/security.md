@@ -154,7 +154,8 @@ Elsewhere:
 | `~/.cache/smartconnect/apps.json` | The list of apps installed on your phone, work profile included | until deleted |
 | `~/.cache/smartconnect/mirror-host.log` | Stream host output when the GTK app started it | until deleted |
 | `~/.cache/smartconnect-linux/clipboard/` | Copies of images received from the phone's clipboard before they go on the local clipboard (macOS: `~/Library/Caches/SmartConnect/clipboard/`) | until deleted |
-| `~/Downloads/Smart Connect/` (or the configured receive folder) | Files sent from the phone and clipboard file clips, saved with sanitised names | until deleted |
+| `~/.cache/smartconnect-linux/gallery/` (macOS: `~/Library/Caches/SmartConnect/gallery/`) | Phone gallery thumbnails and opened/saved full-resolution photos or videos. Directories are 0700 and files 0600; cache names are hashes (never phone filenames or paths). Clear with **Settings → Data → Clear gallery cache** or `gallery_clear`. | until deleted or cleared |
+| `~/Downloads/Smart Connect/` (or the configured receive folder) | Files sent from the phone, clipboard file clips and gallery saves, saved with sanitised names | until deleted |
 | NetworkManager | A `SmartConnect-XXXX` Wi-Fi profile with its password while you use the Hotspot tile. Deleted when the phone stops the hotspot. | It stays if the daemon stops first. |
 | Memory only | Phone status, the last 30 notifications and the last 40 received-file entries (`recentFiles`) | daemon lifetime |
 
@@ -172,6 +173,8 @@ With the default `RUST_LOG=info`, `journalctl --user -u smartconnectd` contains:
 - clipboard: direction and character count only;
 - file transfers: offer received, kind/count/bytes saved, and a failure reason — never file names,
   paths or tokens;
+- gallery: endpoint ready and failure reasons only — never phone filenames, gallery paths or
+  cached item names (the handshake's fingerprint and IP are not logged);
 - Hotspot: the network name. **The passphrase never appears**: it is hidden from debug output and
   removed from `nmcli` error messages;
 - Bluetooth wake: the phone's current (rotating) Bluetooth address and its stable id. With the
@@ -193,6 +196,8 @@ protocol debugging. Command numbers and payload shapes survive; before writing, 
 - SMS and Messages frames (services 100, 204, 205, 206), down to their command number;
 - clipboard text, the storage root and file names/paths;
 - service 2 fex adverts: fingerprints, tokens, `filePath` and `text`;
+- the service 168 File Station handshake's `fp`, `fp2`, `deviceId` and `ip` fields (including when
+  they appear inside the nested JSON handshake string);
 - the phone's wallpaper, replaced by its size.
 
 **Still in the logs:** the phone's name and stable id (`realDeviceId`, which the daemon currently

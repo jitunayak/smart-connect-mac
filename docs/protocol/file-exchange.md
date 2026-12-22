@@ -1,7 +1,10 @@
 # File exchange: "fex", tunnelled NFS, and Share Hub
 
 **Status in this project:** phone→PC **file browsing is implemented and verified on a device**
-(`smartconnect-files`, a read-only FUSE mount over NFSv3-on-mutual-TLS). The reverse, **PC→phone
+(`smartconnect-files`, a read-only FUSE mount over NFSv3-on-mutual-TLS). The same File Station
+service also powers the macOS app's **photo gallery** (✅ live-verified: category listing,
+thumbnails, full photo/video downloads, saving and cache clearing; see
+[Gallery procedures](#gallery-procedures-observed-live-verified)). The reverse, **PC→phone
 sharing (phone mounts the PC), is now implemented but not yet verified with a phone**
 (`smartconnect-files serve` — a read-only NFSv3 *server* over the same mutual TLS; see
 [PC→phone: `serve`](#pcphone-sharing-serve-implemented-pending-live-test) below). Writing to the
@@ -72,6 +75,40 @@ a few Lenovo extensions, carried over one of two transports.
   padded `nfs_fh3`.
 - **A portmap quirk:** `GETPORT` returns an error result on every 4th call (OBSERVED). The ports are
   already in the advert, so a client can skip portmap.
+
+### Gallery procedures (OBSERVED, live-verified)
+
+The Windows app shows the phone's photo gallery through this same NFS service. The macOS app's
+daemon (`src/gallery.rs`) sends its own `cmd=1001` `type:0` handshake after connecting (with
+`dt2type:2`, `nfs_dependency:24` and its cert fingerprint), receives the phone's `type:1` reply
+(`ip`, `nfsport`, `path`, `fp`), connects over mutual TLS, and mounts the root file handle with
+MOUNT v3 `MNT(path)`. It then uses:
+
+- **`READCATEGORYDIR` (proc 23, paged):** args are XDR `root_fh` (opaque), `offset` (u32), `limit`
+  (u32), `category` (u32). The reply is `status`, then a linked-list-like sequence: a nonzero `u32`
+  presence word followed by an XDR string of JSON, repeated until a `0` presence word. The client
+  pages with limit 100 until a page returns fewer raw entries than the limit (the offset advances
+  by all raw entries, including unsupported types), and caps the total at 20,000. Category `7` is
+  the whole gallery: images and videos, newest first. Observed entry fields include `type` (`2` =
+  image, `4` = video), `path`, `name`, `fileId`, `fileSize`, `modifyDate`, `createdDate`, `isLive`,
+  `iCloud` and `isSnapshot`. Dates are converted to milliseconds (seconds are multiplied by 1000).
+- **`READTHUMBNAIL` (proc 22):** args are `quality` (u32; the client sends `80`) and the item path
+  (XDR string). The reply is `status` followed by an XDR opaque JPEG blob. The client caps the blob
+  at 8 MiB.
+- **Full files:** the client walks the item path from the root handle with standard `LOOKUP` (proc
+  3) components (rejecting `.`/`..`, empty or over-deep paths) and reads with `READ` (proc 6) in
+  64 KiB chunks. The phone's `READ` reply layout differs from RFC 1813: `status`, a **raw** 84-byte
+  `fattr3` with no post-op-attribute presence boolean, one zero `u32`, `count`, `eof`, then an
+  opaque data block padded to 65,536 bytes; only the first `count` bytes are valid. The client
+  stops on `eof`, an empty chunk, or 4 GiB.
+
+**TLS pinning note (OBSERVED):** the phone's NFS certificate is X.509 **v1** (`CN=ReadyFor`), which
+webpki/rustls rejects with `UnsupportedCertVersion`. Both `smartconnect-files` and the gallery
+client therefore use a custom verifier that checks the exact SHA-256 of the peer's DER certificate
+and verifies the TLS handshake signature directly against the pinned certificate's public key
+(`ring` plus a small DER SPKI extractor), without CA-chain, name or validity checks. The daemon
+presents its own self-signed certificate (`cert.pem`/`key.pem`) whose fingerprint it announced in
+the handshake, matching the phone's pin map.
 
 ### The advert — `ServerInfo` (OBSERVED)
 

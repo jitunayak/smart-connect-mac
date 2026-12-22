@@ -101,6 +101,14 @@ valid phone offer starts a background fex pull that saves the files, updates `re
 service 2 `FileExSendData` offer with inner `cmd: 1`, and reports `files_sent` /
 `file_send_failed` as service `-1` events.
 
+The phone's **photo gallery** is handled by `gallery.rs`. On session start it sends a service 168
+`cmd=1001` `type:0` handshake; the phone's `type:1` reply becomes the active NFS endpoint and is
+cleared on disconnect. The `gallery_*` control commands use a small XDR/RPC client over pinned
+mutual TLS to the phone's NFS server (`READCATEGORYDIR` category 7, `READTHUMBNAIL`,
+`LOOKUP`/`READ`) and cache thumbnails/full files under the private gallery cache; `gallery_save`
+copies into the receive folder and emits `files_received` with `kind: "gallery"`. The macOS app's
+Gallery page drives these commands, with multi-select and Finder drag file promises on top.
+
 The shared state lives in `Daemon`: identity, pairing store, current invite, `StatusHub`, and these
 broadcast channels:
 
@@ -526,7 +534,8 @@ keeps the phone's 30 s watchdog happy. See [webcam](protocol/webcam.md) and `.no
 | App-icon fetch lock | `$XDG_RUNTIME_DIR/smartconnectd/app-icons.lock` (`flock`, one icon download at a time) | daemon, `smartconnect-fex` |
 | App-icon cache | `$XDG_CACHE_HOME/smartconnect-linux/app-icons/` (`<iconName>` from the fex download, `<pkg>.png` from the stream host) | daemon, `smartconnect-fex`, mirror; read by the GTK app |
 | Clipboard image cache | `$XDG_CACHE_HOME/smartconnect-linux/clipboard/` (macOS: `~/Library/Caches/SmartConnect/clipboard/`) | daemon; images copied on the phone before going on the clipboard |
-| Receive folder | `~/Downloads/Smart Connect/` by default; configured in `<state dir>/receive-dir` | daemon; files shared from the phone and clipboard file clips |
+| Gallery cache | `$XDG_CACHE_HOME/smartconnect-linux/gallery/` (`thumbs/`, `full/`; macOS: `~/Library/Caches/SmartConnect/gallery/`), owner-only 0700/0600 with hashed names | daemon; gallery thumbnails and downloaded full media |
+| Receive folder | `~/Downloads/Smart Connect/` by default; configured in `<state dir>/receive-dir` | daemon; files shared from the phone, clipboard file clips and gallery saves |
 | Runtime files | `$XDG_RUNTIME_DIR/smartconnectd/` (`icons/`, `phone-wallpaper.*`, `reply.qml`, logs of the helpers the daemon started) | daemon |
 | Display session log | `$XDG_RUNTIME_DIR/smartconnect-display.log` (sessions started by the GTK app or the plugin) | GTK app, Noctalia plugin |
 | Display debug files | `$XDG_RUNTIME_DIR/smartconnect-display.{offer,answer}.sdp` | display |

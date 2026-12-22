@@ -1631,7 +1631,7 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 
 [[package]]
 name = "smartconnect-fex"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "smartconnect-mac"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -1669,6 +1669,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "rcgen",
+ "ring",
  "rsa",
  "serde",
  "serde_json",

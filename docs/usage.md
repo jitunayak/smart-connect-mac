@@ -13,7 +13,8 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
   [Screen share and Mobile desktop](#screen-share-and-mobile-desktop-tiles) ·
   [Cross Control](#cross-control) · [feature tiles](#feature-tiles-on-the-phone) · [PC lock](#pc-lock) ·
   [Hotspot](#hotspot) · [phone as display](#phone-as-an-external-display) · [webcam](#phone-as-a-webcam) ·
-  [phone files](#browsing-the-phones-files) · [receiving files from the phone](#receiving-files-from-the-phone) ·
+  [phone files](#browsing-the-phones-files) · [photo gallery](#phone-photo-gallery) ·
+  [receiving files from the phone](#receiving-files-from-the-phone) ·
   [sharing a PC folder](#sharing-a-pc-folder-to-the-phone-phone-browses-the-pc) ·
   [not supported](#not-supported)
 - [Command-line reference](#command-line-reference): [`smartconnectd`](#smartconnectd) ·
@@ -858,6 +859,42 @@ unmounted) and clears a stale one (its helper died, for example when the whole s
 line when the phone is offline or the folder couldn't be opened. This needs `fuse3` (`fusermount3`),
 like the CLI and the GTK app.
 
+## Phone photo gallery
+
+Status: ✅ verified on a phone (macOS app and daemon).
+
+The phone's gallery is browsed through the same File Station NFS service used for phone files. Open
+**Gallery** in the macOS app's main window rail, or choose **Gallery** in the menu-bar panel. The
+page loads the phone's photos and videos, newest first, as a thumbnail grid:
+
+- **Grid:** adaptive thumbnails with **All / Photos / Videos** filters, video, Live and iCloud
+  badges, item counts, and a **Refresh** button. Thumbnails download lazily (five at a time) and
+  are cached locally.
+- **Preview:** double-click a tile (or select it and press **Open**) to open the preview sheet. For
+  photos it downloads and shows the full-resolution image; for videos it shows the thumbnail with a
+  play button that downloads the file and opens it in the default player.
+- **Save to Mac:** the preview's **Save to Mac** button, or the selection bar's **Save N items to
+  Mac**, copies the full file(s) into the receive folder (default `~/Downloads/Smart Connect`) with a
+  sanitised, collision-free name, records them in **Files from phone**, raises the usual **Files**
+  banner, and offers **Show in Finder**. The phone's originals are untouched.
+- **Multi-select:** click a tile to select it, ⌘-click to toggle individual tiles, Shift-click to
+  select a range, **Select All** to select everything in the current filter, and **Esc** to clear.
+  Selected tiles get an accent border and checkmark.
+- **Drag straight to Finder:** drag any tile — or the whole selection — onto a Finder window or the
+  desktop. The drop creates the file with the phone's sanitised filename; only when Finder accepts
+  the drop does the app ask the daemon to download the full file, then copy it to the drop
+  destination. Multi-item drags stack. (A physical drag gesture should still be tried once on your
+  setup.)
+- **Offline and cache:** when the phone is disconnected, the last gallery list and cached
+  thumbnails stay visible with a **Cached** badge. New full downloads and saves need the phone.
+- **Cache and clearing:** thumbnails and full files you open/save are cached under
+  `~/Library/Caches/SmartConnect/gallery/` in owner-only folders/files (0700/0600) with hashed
+  names; phone filenames and paths are not written to the cache names or daemon logs. Clear it with
+  **Settings → Data → Clear gallery cache** or the `gallery_clear` control command. Clearing does
+  not delete files already saved to the receive folder or the phone's originals.
+- **Scripts:** the underlying [control socket](control-socket-api.md#gallery-commands) exposes
+  `gallery_list`, `gallery_thumbnail`, `gallery_file`, `gallery_save` and `gallery_clear`.
+
 ## Receiving files from the phone
 
 Status: 🟡 implemented, not yet verified with a phone
@@ -1225,5 +1262,6 @@ Read by `smartconnectd`. The helpers it starts inherit its environment, so their
 | `~/.cache/smartconnect/` | Phone app list (`apps.json`) and the stream host log when the GTK app started it. |
 | `~/.cache/smartconnect-linux/app-icons/` | Phone app icons: `<iconName>` downloaded by the daemon (or `smartconnect-fex`) on each app list, and `<pkg>.png` saved by the stream host. Safe to delete; the next connection downloads them again. |
 | `~/.cache/smartconnect-linux/clipboard/` | Cached copies of images copied on the phone before they are put on the local clipboard. Safe to delete (macOS: `~/Library/Caches/SmartConnect/clipboard/`). |
-| `~/Downloads/Smart Connect/` | Default **receive folder** for files sent from the phone and clipboard file clips. Change it in Settings or with `--receive-dir`. |
+| `~/.cache/smartconnect-linux/gallery/` | Gallery thumbnails and opened full-resolution photos/videos, owner-only with hashed names. Safe to delete; clear from the macOS Settings page or with `gallery_clear` (macOS: `~/Library/Caches/SmartConnect/gallery/`). |
+| `~/Downloads/Smart Connect/` | Default **receive folder** for files sent from the phone, clipboard file clips and gallery saves. Change it in Settings or with `--receive-dir`. |
 | `~/.local/state/smartconnect-linux/` | GTK app: the last connected phone (`last-device.json`, `last-wallpaper.*`). |

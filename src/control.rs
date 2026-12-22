@@ -72,6 +72,13 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                     }
                 }
             }
+            if let Some(cmd) = v.get("cmd").and_then(serde_json::Value::as_str)
+                && cmd.starts_with("gallery_")
+            {
+                let reply = crate::gallery::command(&daemon, &v).await;
+                wr.write_all(format!("{reply}\n").as_bytes()).await?;
+                continue;
+            }
             if v.get("cmd").and_then(serde_json::Value::as_str) == Some("send_files") {
                 let paths: Vec<String> = v
                     .get("paths")

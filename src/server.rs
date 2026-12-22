@@ -68,6 +68,8 @@ pub struct Daemon {
     /// The PC's Bluetooth MAC to advertise in the QR's `bleAddress` (None if BLE is off).
     pub ble_address: Option<String>,
     pub clipboard: Arc<LocalClipboard>,
+    /// Phone photo gallery over File Station service 168 (NFSv3 + custom gallery procedures).
+    pub gallery: crate::gallery::GalleryHub,
     receive_dir: Mutex<PathBuf>,
     receive_dir_config: PathBuf,
     /// Do Not Disturb: phone notifications are stopped at the phone (svc 25 `cmd 6`).
@@ -144,6 +146,7 @@ impl Daemon {
             session_dir,
             ble_address,
             clipboard: LocalClipboard::new(),
+            gallery: crate::gallery::GalleryHub::default(),
             receive_dir: Mutex::new(receive_dir),
             receive_dir_config,
             dnd: AtomicBool::new(dnd),
@@ -579,6 +582,7 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
     let result = session_loop(&mut tx, &mut rx, &mut log, peer, &daemon, &stable_id).await;
     if daemon.active_sessions.fetch_sub(1, Ordering::SeqCst) == 1 {
         daemon.status.update(|s| s.connected = false);
+        crate::gallery::on_session_ended(&daemon);
         if daemon.phone_said_bye.load(Ordering::SeqCst) {
             // svc 0 cmd 6: the user tapped Disconnect on the phone.
             daemon.user_disconnected.store(true, Ordering::SeqCst);
@@ -609,6 +613,7 @@ where
     let mut clip = clipboard::Session::default();
     let mut local_clips = clipboard.subscribe();
     let mut to_phone = daemon.to_phone.subscribe();
+    crate::gallery::on_session_started(daemon.clone());
     // If the phone doesn't start the key exchange itself (it still believes it's paired, e.g. after
     // the user removed our tile), send EXCHANGE_KEY unprompted: the phone's handler is
     // insert-or-update, so this re-creates the tile and is harmless when it already exists.
@@ -640,6 +645,9 @@ where
                             daemon.status.apply(msg.service_id, d);
                             if msg.service_id == crate::app_icons::SERVICE_APP_LIST {
                                 crate::app_icons::on_app_list(peer.ip().to_canonical(), d);
+                            }
+                            if msg.service_id == crate::gallery::SERVICE_FILE_STATION {
+                                crate::gallery::on_frame(daemon, d);
                             }
                             if msg.service_id == crate::file_transfer::SERVICE_FILE_EX {
                                 crate::file_transfer::on_service2(
@@ -939,6 +947,19 @@ fn redact(frame: &mut Value) {
             if let Some(w) = data.get_mut("wallpaper") {
                 *w = json!(format!("<{} bytes>", w.as_str().map_or(0, str::len)));
             }
+        }
+        Some(crate::gallery::SERVICE_FILE_STATION) => {
+            // The handshake travels as a JSON string inside `data`; scrub peer identity and
+            // endpoints without losing the command/type for protocol debugging.
+            if let Some(Value::String(inner)) = data.get("data").cloned()
+                && let Ok(mut parsed) = serde_json::from_str::<Value>(&inner)
+            {
+                if let Value::Object(ref mut m) = parsed {
+                    m.retain(|k, _| !matches!(k.as_str(), "fp" | "fp2" | "deviceId" | "ip"));
+                }
+                data.insert("data".into(), Value::String(parsed.to_string()));
+            }
+            redact_where(data, &|k| matches!(k, "fp" | "fp2" | "deviceId" | "ip"));
         }
         _ => {}
     }

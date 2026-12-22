@@ -8,6 +8,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
+### Added
+
+- **Phone photo gallery:** the daemon now speaks the phone's File Station NFS gallery procedures
+  (`READCATEGORYDIR` category 7, `READTHUMBNAIL`, `LOOKUP` + `READ`) over the service 168
+  `cmd=1001` handshake with a pinned mutual-TLS connection, exposed as `gallery_list`,
+  `gallery_thumbnail`, `gallery_file`, `gallery_save` and `gallery_clear` on the control socket.
+  Thumbnails and full-resolution items are cached under `~/Library/Caches/SmartConnect/gallery/`
+  (owner-only, hashed names) and `gallery_save` copies into the receive folder and raises the
+  usual received-file banner/event. The macOS app gains a **Gallery** page and menu-bar row with a
+  thumbnail grid, All / Photos / Videos filters, photo preview, video download-and-open, Save to
+  Mac, multi-select (click, ⌘-click, Shift-click, Select All) and direct drag-to-Finder file
+  promises; **Settings → Data** has **Clear gallery cache**. ✅ live-verified on a phone for
+  listing, thumbnails, full photo/video downloads, saving and clearing.
+
 ## [1.1.0] - 2026-12-21
 
 ### Added

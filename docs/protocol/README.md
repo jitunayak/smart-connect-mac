@@ -18,7 +18,7 @@ in our own words, and class or log-tag names appear only where they help a reade
 | [pairing-and-discovery.md](pairing-and-discovery.md) | Service 0 handshake, QR pairing, the pairing commit, mDNS and `/readyfor/mdns` discovery frames, Bluetooth LE wake, reconnect |
 | [device-status-and-tiles.md](device-status-and-tiles.md) | Service 25 device status and the rules that decide which feature tiles the phone shows |
 | [clipboard.md](clipboard.md) | Service 9, text clipboard in both directions, image/file clips (PULL + fex receive) |
-| [file-exchange.md](file-exchange.md) | Services 2, 24, 30 and 168: fex file transfer (LAN pull verified for app icons; PC→phone send verified on a phone; service 2 receive for phone→PC files and clipboard clips implemented, not yet verified on a phone), File Station NFS file browsing (implemented; browsing the phone verified), and Share Hub |
+| [file-exchange.md](file-exchange.md) | Services 2, 24, 30 and 168: fex file transfer (LAN pull verified for app icons; PC→phone send verified on a phone; service 2 receive for phone→PC files and clipboard clips implemented, not yet verified on a phone), File Station NFS file browsing and gallery (implemented; browsing and gallery verified on a phone), and Share Hub |
 | [notifications.md](notifications.md) | Services 5 and 37, phone notifications on the PC, reply/action/open |
 | [mirroring.md](mirroring.md) | Services 1, 15 and 16: phone screen in a PC window over WebRTC, PC input to the phone |
 | [app-streaming.md](app-streaming.md) | Services 15 and 17: single phone apps in their own PC windows, the app list |
@@ -197,7 +197,7 @@ are absent there are still used on the wire.
 | 32, 36 | Unknown | 2, 1 / - | - | - |
 | 37 | Notifications (apps not on the show list) | - / - | Implemented | [notifications.md](notifications.md) |
 | 100 | Messages status (`cmd 1018`, sent from service 204) | - / - | Implemented (read only) | [sms.md](sms.md) |
-| 168 | File Station (`cmd=1001` NFS handshake, both directions) | - / 3 | Implemented; phone→PC mount verified, PC→phone `serve` not verified | [file-exchange.md](file-exchange.md#the-cmd1001-handshake-observed--and-the-pc-chooses-the-transport) |
+| 168 | File Station (`cmd=1001` NFS handshake, both directions; gallery procedures) | - / 3 | Implemented; phone→PC mount and macOS gallery verified, PC→phone `serve` not verified | [file-exchange.md](file-exchange.md#the-cmd1001-handshake-observed--and-the-pc-chooses-the-transport) |
 | 201 | Windows-internal page id (File station WebView), not on the wire | - / 3 | - | [file-exchange.md](file-exchange.md#1-tunnelled-nfsv3-file-access) |
 | 202 | PC screen to the phone ("R4SS") | - / 1 | Implemented; mirror and extend video, display scale and the keyboard button verified; touch input, rotation, audio and phone-started sessions not yet | [phone-as-display.md](phone-as-display.md) |
 | 204 | Messages (SMS/MMS) | 1 / 1 | SMS implemented, not verified end to end | [sms.md](sms.md) |

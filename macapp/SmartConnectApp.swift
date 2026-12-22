@@ -13,6 +13,7 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 import WebKit
 
@@ -2874,8 +2875,12 @@ struct MenuContent: View {
                         WindowActionBridge.shared.openPairing()
                     }
                 }
-                MenuRowButton(title: "Settings…", icon: "gearshape") {
+                MenuRowButton(title: "Gallery", icon: "photo.on.rectangle") {
                     WindowActionBridge.shared.openSection(3)
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                MenuRowButton(title: "Settings…", icon: "gearshape") {
+                    WindowActionBridge.shared.openSection(4)
                     NSApp.activate(ignoringOtherApps: true)
                 }
                 MenuRowButton(title: "Quit Smart Connect", icon: "power") {
@@ -3612,7 +3617,8 @@ struct MainWindow: View {
                 navItem(0, icon: "iphone", label: "Phone")
                 navItem(1, icon: "bell", label: "Notifications")
                 navItem(2, icon: "ellipsis.message", label: "Messages")
-                navItem(3, icon: "gearshape", label: "Settings")
+                navItem(3, icon: "photo.on.rectangle", label: "Gallery")
+                navItem(4, icon: "gearshape", label: "Settings")
                 Spacer()
             }
             .frame(width: 232)
@@ -3627,6 +3633,7 @@ struct MainWindow: View {
                 case 0: PhoneView()
                 case 1: NotificationsView()
                 case 2: MessagesView()
+                case 3: GalleryView()
                 default: SettingsView()
                 }
             }
@@ -4719,6 +4726,1024 @@ struct MessagesView: View {
     }
 }
 
+
+// MARK: - Gallery
+
+/// One gallery entry returned by the daemon (`gallery_list`): enough to draw the grid and request
+/// its thumbnail/full file by `id`. The phone's filesystem path and filenames stay inside the
+/// daemon's control commands; only the display name crosses the socket.
+struct GalleryItem: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var kind: String
+    var size: Int64
+    var modifiedMs: Int64
+    var createdMs: Int64
+    var live: Bool
+    var icloud: Bool
+    var snapshot: Bool
+
+    var isVideo: Bool { kind == "video" }
+}
+
+@MainActor
+final class GalleryStore: ObservableObject {
+    static let shared = GalleryStore()
+
+    @Published var items: [GalleryItem] = []
+    @Published var loading = false
+    @Published var refreshing = false
+    @Published var stale = false
+    @Published var error: String?
+    @Published var thumbPaths: [String: String] = [:]
+    @Published var thumbFailed: Set<String> = []
+
+    private var queue: [String] = []
+    private var active: Set<String> = []
+    private let maxConcurrent = 5
+    private var loaded = false
+    private var wantsRefresh = false
+
+    func load(refresh: Bool = false, daemonConnected: Bool) {
+        if loading {
+            if refresh { wantsRefresh = true }
+            return
+        }
+        wantsRefresh = false
+        if loaded && !refresh && !stale && !items.isEmpty && daemonConnected { return }
+        loading = true
+        if refresh { refreshing = true }
+        if refresh || items.isEmpty { error = nil }
+        Task { [weak self] in
+            guard let self else { return }
+            let reply = await self.requestJSON(["cmd": "gallery_list", "category": 7, "refresh": refresh])
+            let ok = reply["ok"] as? Bool == true
+            if ok {
+                if let raw = reply["items"] as? [[String: Any]],
+                   let data = try? JSONSerialization.data(withJSONObject: raw),
+                   let decoded = try? JSONDecoder().decode([GalleryItem].self, from: data) {
+                    let ids = Set(decoded.map(\.id))
+                    let retry = self.thumbFailed.filter { ids.contains($0) }
+                    self.items = decoded
+                    self.thumbPaths = self.thumbPaths.filter { ids.contains($0.key) }
+                    self.thumbFailed.removeAll()
+                    self.stale = reply["stale"] as? Bool ?? false
+                    self.error = self.stale ? (reply["message"] as? String) : nil
+                    self.loaded = true
+                    for id in retry { self.requestThumbnail(id) }
+                } else {
+                    self.error = "The gallery reply was not readable."
+                    if self.items.isEmpty { self.items = [] }
+                }
+            } else {
+                let message = reply["message"] as? String ?? "Could not load the gallery."
+                if self.items.isEmpty { self.error = message }
+            }
+            self.loading = false
+            self.refreshing = false
+            let again = self.wantsRefresh
+            self.wantsRefresh = false
+            if again {
+                self.load(refresh: true, daemonConnected: true)
+            } else {
+                self.pumpThumbs()
+            }
+        }
+    }
+
+    /// Queues a thumbnail fetch for a visible cell; concurrency is capped so scrolling stays
+    /// responsive and the daemon's NFS connection isn't flooded.
+    func requestThumbnail(_ id: String) {
+        if let path = thumbPaths[id], FileManager.default.fileExists(atPath: path) { return }
+        if thumbFailed.contains(id) || active.contains(id) || queue.contains(id) { return }
+        queue.append(id)
+        pumpThumbs()
+    }
+
+    private func pumpThumbs() {
+        while active.count < maxConcurrent, !queue.isEmpty {
+            let id = queue.removeFirst()
+            if let path = thumbPaths[id], FileManager.default.fileExists(atPath: path) { continue }
+            if thumbFailed.contains(id) { continue }
+            active.insert(id)
+            Task { [weak self] in
+                guard let self else { return }
+                let reply = await self.requestJSON(["cmd": "gallery_thumbnail", "id": id])
+                if reply["ok"] as? Bool == true, let path = reply["path"] as? String {
+                    self.thumbPaths[id] = path
+                    self.thumbFailed.remove(id)
+                } else {
+                    self.thumbFailed.insert(id)
+                }
+                self.active.remove(id)
+                self.pumpThumbs()
+            }
+        }
+    }
+
+    func clearPending() {
+        queue.removeAll()
+        thumbFailed.removeAll()
+    }
+
+    func clearLocalState() {
+        items = []
+        thumbPaths = [:]
+        thumbFailed = []
+        queue = []
+        active = []
+        stale = false
+        error = nil
+        loaded = false
+        wantsRefresh = false
+    }
+
+    private func requestJSON(_ obj: [String: Any]) async -> [String: Any] {
+        await galleryRequest(obj)
+    }
+}
+
+func galleryRequest(_ obj: [String: Any]) async -> [String: Any] {
+    guard let data = try? JSONSerialization.data(withJSONObject: obj),
+          let line = String(data: data, encoding: .utf8) else {
+        return ["ok": false, "message": "could not encode command"]
+    }
+    return await DaemonClient.shared.request(line)
+}
+
+func sanitizeGalleryFileName(_ raw: String, fallback: String) -> String {
+    let base = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? raw
+    var cleaned = ""
+    for ch in base {
+        let bad = ch == "\0" || ch == "/" || ch == "\\" || ch == ":"
+            || ch.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+        cleaned.append(bad ? "_" : ch)
+    }
+    while let last = cleaned.last, last == " " || last == "." { cleaned.removeLast() }
+    if cleaned.isEmpty || cleaned == "." || cleaned == ".." { return fallback }
+    if cleaned.count > 200 { cleaned = String(cleaned.prefix(200)) }
+    return cleaned
+}
+
+@MainActor
+final class GallerySelectionModel: ObservableObject {
+    @Published var ids: Set<String> = []
+    var anchor: String?
+
+    func setSingle(_ id: String) {
+        ids = [id]
+        anchor = id
+    }
+
+    func clear() {
+        ids = []
+        anchor = nil
+    }
+
+    func selectAll(_ items: [GalleryItem]) {
+        ids = Set(items.map(\.id))
+        anchor = items.first?.id
+    }
+
+    func retain(_ valid: Set<String>) {
+        ids.formIntersection(valid)
+        if let anchor, !valid.contains(anchor) { self.anchor = nil }
+    }
+}
+
+/// Handles the drag-to-Finder promise for one gallery item. The provider's delegate is weak, so
+/// `GalleryDragSourceView` keeps delegates alive past the drag session while Finder copies files.
+final class GalleryFilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate {
+    let item: GalleryItem
+
+    init(item: GalleryItem) {
+        self.item = item
+    }
+
+    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, fileNameForType fileType: String) -> String {
+        sanitizeGalleryFileName(item.name, fallback: item.isVideo ? "video" : "photo")
+    }
+
+    func filePromiseProvider(_ filePromiseProvider: NSFilePromiseProvider, writePromiseTo url: URL, completionHandler: @escaping (Error?) -> Void) {
+        let item = self.item
+        Task {
+            let reply = await galleryRequest(["cmd": "gallery_file", "id": item.id])
+            guard reply["ok"] as? Bool == true, let path = reply["path"] as? String else {
+                let message = reply["message"] as? String ?? "Could not download this item from the phone."
+                completionHandler(NSError(domain: "app.smartconnect.gallery", code: 1,
+                                          userInfo: [NSLocalizedDescriptionKey: message]))
+                return
+            }
+            let src = URL(fileURLWithPath: path)
+            do {
+                let fm = FileManager.default
+                if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+                try fm.copyItem(at: src, to: url)
+                completionHandler(nil)
+            } catch {
+                completionHandler(error)
+            }
+        }
+    }
+}
+
+/// Per-cell AppKit hit area: turns clicks into selection actions (plain, ⌘, Shift, double-click)
+/// and starts a multi-item `NSDraggingSession` of file promises for Finder.
+final class GalleryDragSourceView: NSView, NSDraggingSource {
+    private var item: GalleryItem?
+    private var isSelected = false
+    private var thumbPath: String?
+    private var onClick: ((String, NSEvent.ModifierFlags, Int) -> Bool)?
+    private var onDoubleClick: ((String) -> Void)?
+    private var onCollapse: ((String) -> Void)?
+    private var dragItems: ((String) -> [GalleryItem])?
+    private var mouseDownEvent: NSEvent?
+    private var didStartDrag = false
+    private var pendingCollapse = false
+    private var promiseDelegates: [GalleryFilePromiseDelegate] = []
+
+    override var isOpaque: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func configure(item: GalleryItem,
+                   isSelected: Bool,
+                   thumbPath: String?,
+                   onClick: @escaping (String, NSEvent.ModifierFlags, Int) -> Bool,
+                   onDoubleClick: @escaping (String) -> Void,
+                   onCollapse: @escaping (String) -> Void,
+                   dragItems: @escaping (String) -> [GalleryItem]) {
+        self.item = item
+        self.isSelected = isSelected
+        self.thumbPath = thumbPath
+        self.onClick = onClick
+        self.onDoubleClick = onDoubleClick
+        self.onCollapse = onCollapse
+        self.dragItems = dragItems
+        toolTip = item.name
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let item else { return }
+        mouseDownEvent = event
+        didStartDrag = false
+        pendingCollapse = false
+        let mods = event.modifierFlags.intersection([.command, .shift])
+        if event.clickCount >= 2 {
+            _ = onClick?(item.id, [], 2)
+            return
+        }
+        pendingCollapse = onClick?(item.id, mods, 1) ?? false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard !didStartDrag, let down = mouseDownEvent, let item else { return }
+        let dx = event.locationInWindow.x - down.locationInWindow.x
+        let dy = event.locationInWindow.y - down.locationInWindow.y
+        guard dx * dx + dy * dy >= 16 else { return }
+        didStartDrag = true
+        pendingCollapse = false
+        let items = dragItems?(item.id) ?? [item]
+        guard !items.isEmpty else { return }
+        startDrag(with: event, items: items)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer {
+            mouseDownEvent = nil
+            didStartDrag = false
+            pendingCollapse = false
+        }
+        guard let item else { return }
+        if didStartDrag { return }
+        if event.clickCount >= 2 {
+            onDoubleClick?(item.id)
+        } else if pendingCollapse {
+            onCollapse?(item.id)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        if let next = nextResponder {
+            next.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+
+    private func startDrag(with event: NSEvent, items: [GalleryItem]) {
+        var draggingItems: [NSDraggingItem] = []
+        for (index, item) in items.enumerated() {
+            let ext = (item.name as NSString).pathExtension
+            let fileType = UTType(filenameExtension: ext)?.identifier ?? UTType.data.identifier
+            let delegate = GalleryFilePromiseDelegate(item: item)
+            let provider = NSFilePromiseProvider(fileType: fileType, delegate: delegate)
+            let draggingItem = NSDraggingItem(pasteboardWriter: provider)
+            let offset = CGFloat(min(index, 6)) * 6
+            draggingItem.setDraggingFrame(bounds.offsetBy(dx: offset, dy: -offset),
+                                          contents: dragPreview(for: item))
+            draggingItems.append(draggingItem)
+            promiseDelegates.append(delegate)
+        }
+        guard !draggingItems.isEmpty else { return }
+        let session = beginDraggingSession(with: draggingItems, event: event, source: self)
+        if items.count > 1 { session.draggingFormation = .stack }
+        session.animatesToStartingPositionsOnCancelOrFail = true
+    }
+
+    private func dragPreview(for item: GalleryItem) -> NSImage {
+        let size = NSSize(width: 96, height: 96)
+        let thumb = thumbPath.flatMap { NSImage(contentsOfFile: $0) }
+        return NSImage(size: size, flipped: false) { rect in
+            NSColor.secondaryLabelColor.withAlphaComponent(0.18).setFill()
+            NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).fill()
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: rect, xRadius: 10, yRadius: 10).addClip()
+            if let thumb {
+                let scale = max(rect.width / max(thumb.size.width, 1), rect.height / max(thumb.size.height, 1))
+                let drawSize = NSSize(width: thumb.size.width * scale, height: thumb.size.height * scale)
+                let drawRect = NSRect(x: rect.midX - drawSize.width / 2, y: rect.midY - drawSize.height / 2,
+                                      width: drawSize.width, height: drawSize.height)
+                thumb.draw(in: drawRect)
+            } else if let symbol = NSImage(systemSymbolName: item.isVideo ? "video" : "photo", accessibilityDescription: nil) {
+                let side = rect.width * 0.42
+                symbol.draw(in: NSRect(x: rect.midX - side / 2, y: rect.midY - side / 2, width: side, height: side))
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            return true
+        }
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        .copy
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        let keep = promiseDelegates
+        promiseDelegates.removeAll()
+        // Finder may request promise writes after the drag session ends; keep delegates (weak on
+        // the provider) alive for a while so writes can finish.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600) { _ = keep }
+    }
+}
+
+private struct GalleryCellInteraction: NSViewRepresentable {
+    let item: GalleryItem
+    let isSelected: Bool
+    let thumbPath: String?
+    let onClick: (String, NSEvent.ModifierFlags, Int) -> Bool
+    let onDoubleClick: (String) -> Void
+    let onCollapse: (String) -> Void
+    let dragItems: (String) -> [GalleryItem]
+
+    func makeNSView(context: Context) -> GalleryDragSourceView {
+        GalleryDragSourceView()
+    }
+
+    func updateNSView(_ view: GalleryDragSourceView, context: Context) {
+        view.configure(item: item, isSelected: isSelected, thumbPath: thumbPath,
+                       onClick: onClick, onDoubleClick: onDoubleClick,
+                       onCollapse: onCollapse, dragItems: dragItems)
+    }
+}
+
+struct GalleryView: View {
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _store: ObservedObject<GalleryStore> = ObservedObject(wrappedValue: GalleryStore.shared)
+    private var store: GalleryStore { _store.wrappedValue }
+    private var _filter: State<String> = State(initialValue: "all")
+    private var filter: String { _filter.wrappedValue }
+    private var _selected: State<GalleryItem?> = State(initialValue: nil)
+    private var selected: GalleryItem? { _selected.wrappedValue }
+    private var _selection: StateObject<GallerySelectionModel> = StateObject(wrappedValue: GallerySelectionModel())
+    private var selection: GallerySelectionModel { _selection.wrappedValue }
+    private var _savingSelection: State<Bool> = State(initialValue: false)
+    private var savingSelection: Bool {
+        get { _savingSelection.wrappedValue }
+        nonmutating set { _savingSelection.wrappedValue = newValue }
+    }
+    private var _batchStatus: State<String?> = State(initialValue: nil)
+    private var batchStatus: String? {
+        get { _batchStatus.wrappedValue }
+        nonmutating set { _batchStatus.wrappedValue = newValue }
+    }
+    private var _savedBatchPaths: State<[String]> = State(initialValue: [])
+    private var savedBatchPaths: [String] {
+        get { _savedBatchPaths.wrappedValue }
+        nonmutating set { _savedBatchPaths.wrappedValue = newValue }
+    }
+
+    private var connected: Bool { daemon.status?.connected == true }
+
+    private var filtered: [GalleryItem] {
+        switch filter {
+        case "photos": return store.items.filter { !$0.isVideo }
+        case "videos": return store.items.filter(\.isVideo)
+        default: return store.items
+        }
+    }
+
+    private var selectedItems: [GalleryItem] {
+        store.items.filter { selection.ids.contains($0.id) }
+    }
+
+    private var photosCount: Int { store.items.filter { !$0.isVideo }.count }
+    private var videosCount: Int { store.items.filter(\.isVideo).count }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                Text("Gallery").font(.title2.bold())
+                if !store.items.isEmpty {
+                    Text("\(store.items.count) items · \(photosCount) photos · \(videosCount) videos")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if store.stale {
+                    Label("Cached", systemImage: "wifi.slash")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .help("Showing the last gallery list; connect the phone to refresh.")
+                }
+                Picker("Filter", selection: _filter.projectedValue) {
+                    Text("All").tag("all")
+                    Text("Photos").tag("photos")
+                    Text("Videos").tag("videos")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 210)
+                Button {
+                    store.clearPending()
+                    store.load(refresh: true, daemonConnected: connected)
+                } label: {
+                    if store.refreshing {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                .controlSize(.small)
+                .help("Refresh gallery from phone")
+                .disabled(!connected || store.loading)
+            }
+
+            selectionRow
+
+            if !connected {
+                Text(store.items.isEmpty
+                     ? "Connect your phone to browse its photos and videos."
+                     : "Phone disconnected — showing the last gallery list. Cached thumbnails stay available.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let error = store.error, !store.items.isEmpty {
+                Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2)
+            }
+
+            ZStack {
+                if store.loading && store.items.isEmpty {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Loading gallery from phone…").font(.callout).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if filtered.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: filter == "videos" ? "video.slash" : "photo.on.rectangle")
+                            .font(.system(size: 34))
+                            .foregroundStyle(.secondary.opacity(0.7))
+                        Text(emptyMessage)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        if connected {
+                            Button("Refresh") {
+                                store.clearPending()
+                                store.load(refresh: true, daemonConnected: connected)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 128, maximum: 176), spacing: 10)], spacing: 10) {
+                            ForEach(filtered) { item in
+                                let isSelected = selection.ids.contains(item.id)
+                                GalleryCell(item: item,
+                                            thumbPath: store.thumbPaths[item.id],
+                                            failed: store.thumbFailed.contains(item.id),
+                                            isSelected: isSelected)
+                                    .overlay(GalleryCellInteraction(
+                                        item: item,
+                                        isSelected: isSelected,
+                                        thumbPath: store.thumbPaths[item.id],
+                                        onClick: { id, mods, count in
+                                            handleCellClick(id, mods, count)
+                                        },
+                                        onDoubleClick: { id in openPreview(id) },
+                                        onCollapse: { id in collapseSelection(to: id) },
+                                        dragItems: { id in dragItems(for: id) }))
+                                    .onAppear { store.requestThumbnail(item.id) }
+                            }
+                        }
+                        .padding(.bottom, 12)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .padding(14)
+        .onAppear {
+            if connected {
+                store.load(refresh: false, daemonConnected: true)
+            } else if store.items.isEmpty {
+                store.load(refresh: false, daemonConnected: false)
+            }
+        }
+        .onChange(of: daemon.status?.connected == true) { isConnected in
+            if isConnected {
+                store.clearPending()
+                store.load(refresh: true, daemonConnected: true)
+            } else {
+                store.clearPending()
+            }
+        }
+        .onChange(of: filter) { _ in
+            selection.clear()
+            batchStatus = nil
+            savedBatchPaths = []
+        }
+        .onChange(of: store.items) { items in
+            selection.retain(Set(items.map(\.id)))
+            if selected != nil && !items.contains(where: { $0.id == selected?.id }) {
+                _selected.wrappedValue = nil
+            }
+        }
+        .sheet(item: _selected.projectedValue) { item in
+            GalleryPreviewView(item: item, thumbPath: store.thumbPaths[item.id])
+                .environmentObject(daemon)
+        }
+    }
+
+    @ViewBuilder
+    private var selectionRow: some View {
+        HStack(spacing: 10) {
+            if selection.ids.isEmpty {
+                Text("Click to select · ⌘-click or Shift-click for more · double-click to preview · drag to Finder")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("Select All") {
+                    selection.selectAll(filtered)
+                }
+                .controlSize(.small)
+                .disabled(filtered.isEmpty)
+                .keyboardShortcut("a", modifiers: .command)
+            } else {
+                Text("\(selection.ids.count) selected")
+                    .font(.callout.weight(.medium))
+                if selection.ids.count == 1, let only = selectedItems.first {
+                    Button("Open") {
+                        _selected.wrappedValue = only
+                    }
+                    .controlSize(.small)
+                }
+                Button(savingSelection ? "Saving…" : "Save \(selection.ids.count) to Mac") {
+                    saveSelected()
+                }
+                .controlSize(.small)
+                .disabled(savingSelection)
+                Button("Clear") {
+                    selection.clear()
+                    batchStatus = nil
+                    savedBatchPaths = []
+                }
+                .controlSize(.small)
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(savingSelection)
+                if let batchStatus {
+                    Text(batchStatus)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if !savedBatchPaths.isEmpty {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting(savedBatchPaths.map { URL(fileURLWithPath: $0) })
+                    }
+                    .controlSize(.small)
+                }
+                Spacer()
+            }
+        }
+        .frame(minHeight: 22)
+    }
+
+    private func handleCellClick(_ id: String, _ mods: NSEvent.ModifierFlags, _ clickCount: Int) -> Bool {
+        if clickCount >= 2 {
+            if !selection.ids.contains(id) { selection.setSingle(id) }
+            return false
+        }
+        let items = filtered
+        if mods.contains(.shift), let anchor = selection.anchor,
+           let a = items.firstIndex(where: { $0.id == anchor }),
+           let b = items.firstIndex(where: { $0.id == id }) {
+            let lo = min(a, b), hi = max(a, b)
+            selection.ids = Set(items[lo...hi].map(\.id))
+            return false
+        }
+        if mods.contains(.command) {
+            if selection.ids.contains(id) { selection.ids.remove(id) } else { selection.ids.insert(id) }
+            selection.anchor = id
+            return false
+        }
+        if selection.ids.contains(id) && selection.ids.count > 1 {
+            return true
+        }
+        selection.setSingle(id)
+        return false
+    }
+
+    private func collapseSelection(to id: String) {
+        selection.setSingle(id)
+    }
+
+    private func openPreview(_ id: String) {
+        if let item = store.items.first(where: { $0.id == id }) {
+            _selected.wrappedValue = item
+        }
+    }
+
+    private func dragItems(for id: String) -> [GalleryItem] {
+        if selection.ids.contains(id) {
+            return store.items.filter { selection.ids.contains($0.id) }
+        }
+        return store.items.filter { $0.id == id }
+    }
+
+    private func saveSelected() {
+        let ids = selectedItems.map(\.id)
+        guard !ids.isEmpty, !savingSelection else { return }
+        savingSelection = true
+        savedBatchPaths = []
+        batchStatus = "Saving 0 of \(ids.count)…"
+        Task {
+            var saved: [String] = []
+            var failed = 0
+            var lastMessage: String?
+            for (index, id) in ids.enumerated() {
+                batchStatus = "Saving \(index + 1) of \(ids.count)…"
+                let reply = await galleryRequest(["cmd": "gallery_save", "id": id])
+                if reply["ok"] as? Bool == true, let path = reply["path"] as? String {
+                    saved.append(path)
+                } else {
+                    failed += 1
+                    lastMessage = reply["message"] as? String
+                }
+            }
+            savingSelection = false
+            savedBatchPaths = saved
+            if saved.isEmpty {
+                batchStatus = lastMessage.map { "Could not save: \($0)" } ?? "Could not save the selected items."
+            } else if failed > 0 {
+                batchStatus = "Saved \(saved.count) of \(ids.count); \(failed) failed."
+            } else {
+                batchStatus = "Saved \(saved.count) item\(saved.count == 1 ? "" : "s") to the receive folder."
+            }
+        }
+    }
+
+    private var emptyMessage: String {
+        if !connected && store.items.isEmpty {
+            return "Connect your phone to load its photos and videos."
+        }
+        switch filter {
+        case "photos": return "No photos on the phone yet."
+        case "videos": return "No videos on the phone yet."
+        default: return store.error ?? "No photos or videos on the phone yet."
+        }
+    }
+}
+
+private struct GalleryCell: View {
+    let item: GalleryItem
+    let thumbPath: String?
+    let failed: Bool
+    let isSelected: Bool
+    private var _image: State<NSImage?> = State(initialValue: nil)
+    private var image: NSImage? { _image.wrappedValue }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            Color.secondary.opacity(0.12)
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if failed {
+                Image(systemName: item.isVideo ? "video.slash" : "photo")
+                    .font(.title3)
+                    .foregroundStyle(.secondary.opacity(0.7))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ProgressView().controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .center, endPoint: .bottom)
+                .opacity(image == nil ? 0 : 1)
+
+            HStack(spacing: 4) {
+                if item.isVideo {
+                    Label("Video", systemImage: "play.fill")
+                } else if item.live {
+                    Label("Live", systemImage: "livephoto")
+                }
+                if item.icloud {
+                    Image(systemName: "icloud")
+                }
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(.black.opacity(0.48)))
+            .padding(6)
+            .opacity(image == nil ? 0 : 1)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.08),
+                          lineWidth: isSelected ? 3 : 1))
+        .overlay(alignment: .topTrailing) {
+            if isSelected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, Color.accentColor)
+                    .padding(7)
+            }
+        }
+        .contentShape(Rectangle())
+        .help(item.name)
+        .task(id: thumbPath) {
+            if let path = thumbPath, let loaded = NSImage(contentsOfFile: path) {
+                _image.wrappedValue = loaded
+            } else {
+                _image.wrappedValue = nil
+            }
+        }
+    }
+}
+
+private struct GalleryPreviewView: View {
+    let item: GalleryItem
+    let thumbPath: String?
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _dismiss = Environment(\.dismiss)
+
+    private var _image: State<NSImage?> = State(initialValue: nil)
+    private var image: NSImage? {
+        get { _image.wrappedValue }
+        nonmutating set { _image.wrappedValue = newValue }
+    }
+    private var _fullPath: State<String?> = State(initialValue: nil)
+    private var fullPath: String? {
+        get { _fullPath.wrappedValue }
+        nonmutating set { _fullPath.wrappedValue = newValue }
+    }
+    private var _loading: State<Bool> = State(initialValue: false)
+    private var loading: Bool {
+        get { _loading.wrappedValue }
+        nonmutating set { _loading.wrappedValue = newValue }
+    }
+    private var _error: State<String?> = State(initialValue: nil)
+    private var error: String? {
+        get { _error.wrappedValue }
+        nonmutating set { _error.wrappedValue = newValue }
+    }
+    private var _saving: State<Bool> = State(initialValue: false)
+    private var saving: Bool {
+        get { _saving.wrappedValue }
+        nonmutating set { _saving.wrappedValue = newValue }
+    }
+    private var _savedPath: State<String?> = State(initialValue: nil)
+    private var savedPath: String? {
+        get { _savedPath.wrappedValue }
+        nonmutating set { _savedPath.wrappedValue = newValue }
+    }
+    private var _savedError: State<String?> = State(initialValue: nil)
+    private var savedError: String? {
+        get { _savedError.wrappedValue }
+        nonmutating set { _savedError.wrappedValue = newValue }
+    }
+
+    private static let dateFmt: DateFormatter = {
+        let f = DateFormatter()
+        f.dateStyle = .medium
+        f.timeStyle = .short
+        return f
+    }()
+
+    private var meta: String {
+        var parts: [String] = [item.isVideo ? "Video" : "Photo"]
+        if item.size > 0 {
+            parts.append(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))
+        }
+        if item.modifiedMs > 0 {
+            let date = Date(timeIntervalSince1970: TimeInterval(item.modifiedMs) / 1000)
+            parts.append(Self.dateFmt.string(from: date))
+        }
+        if item.live { parts.append("Live") }
+        if item.icloud { parts.append("iCloud") }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text(meta).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button {
+                    _dismiss.wrappedValue()
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.borderless)
+                .keyboardShortcut(.cancelAction)
+                .help("Close")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ZStack {
+                Color.black.opacity(0.88)
+                if item.isVideo {
+                    if let path = thumbPath, let thumb = NSImage(contentsOfFile: path) {
+                        Image(nsImage: thumb)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(16)
+                    } else {
+                        Image(systemName: "video")
+                            .font(.system(size: 44))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    Button {
+                        Task { await playVideo() }
+                    } label: {
+                        VStack(spacing: 8) {
+                            Image(systemName: loading ? "arrow.down.circle" : "play.circle.fill")
+                                .font(.system(size: 54))
+                                .symbolRenderingMode(.hierarchical)
+                            if loading {
+                                Text("Downloading video…").font(.callout)
+                            }
+                        }
+                        .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(loading || saving)
+                    .help("Download the video from the phone and open it in your default player")
+                } else if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(12)
+                } else if let error {
+                    VStack(spacing: 10) {
+                        Text(error).font(.callout).foregroundStyle(.white.opacity(0.85))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 30)
+                        Button("Retry") { Task { await loadFull() } }
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("Loading full photo…").font(.callout).foregroundStyle(.white.opacity(0.8))
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            HStack(spacing: 10) {
+                if !item.isVideo {
+                    if loading {
+                        ProgressView().controlSize(.small)
+                    }
+                } else if loading {
+                    ProgressView().controlSize(.small)
+                }
+                Button {
+                    Task { await save() }
+                } label: {
+                    Label(saving ? "Saving…" : "Save to Mac", systemImage: "square.and.arrow.down")
+                }
+                .disabled(loading || saving)
+                .help("Save a copy to your receive folder (~/Downloads/Smart Connect by default)")
+
+                if let savedPath {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: savedPath)])
+                    } label: {
+                        Label("Show in Finder", systemImage: "folder")
+                    }
+                    Text((savedPath as NSString).abbreviatingWithTildeInPath)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                if let savedError {
+                    Text(savedError).font(.caption).foregroundStyle(.red).lineLimit(2)
+                }
+                if let error, !item.isVideo {
+                    Text(error).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                }
+                Spacer()
+                if daemon.status?.connected != true {
+                    Label("Phone disconnected", systemImage: "wifi.slash")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+        .frame(width: 860, height: 660)
+        .task(id: item.id) {
+            savedPath = nil
+            savedError = nil
+            error = nil
+            fullPath = nil
+            image = nil
+            if !item.isVideo { await loadFull() }
+        }
+    }
+
+    private func request(_ obj: [String: Any]) async -> [String: Any] {
+        await galleryRequest(obj)
+    }
+
+    private func loadFull() async {
+        if loading { return }
+        loading = true
+        error = nil
+        let reply = await request(["cmd": "gallery_file", "id": item.id])
+        if reply["ok"] as? Bool == true, let path = reply["path"] as? String {
+            fullPath = path
+            if item.isVideo {
+                image = nil
+            } else if let loaded = NSImage(contentsOfFile: path) {
+                image = loaded
+            } else {
+                error = "Could not open this photo."
+            }
+        } else {
+            error = reply["message"] as? String ?? "Could not load this item from the phone."
+        }
+        loading = false
+    }
+
+    private func playVideo() async {
+        if fullPath == nil {
+            await loadFull()
+        }
+        guard let path = fullPath else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    private func save() async {
+        if saving { return }
+        saving = true
+        savedError = nil
+        let reply = await request(["cmd": "gallery_save", "id": item.id])
+        if reply["ok"] as? Bool == true, let path = reply["path"] as? String {
+            savedPath = path
+        } else {
+            savedError = reply["message"] as? String ?? "Could not save this item."
+        }
+        saving = false
+    }
+}
+
 // MARK: - Update checker
 
 /// Looks for a newer build of this project among its GitHub releases. One fresh check runs a
@@ -5517,6 +6542,7 @@ struct SettingsView: View {
         switch kind {
         case "clipboard_image": return "photo"
         case "clipboard_files": return "doc.on.doc"
+        case "gallery": return "photo.on.rectangle"
         default: return "folder"
         }
     }
@@ -5525,6 +6551,7 @@ struct SettingsView: View {
         switch kind {
         case "clipboard_image": return "Clipboard image"
         case "clipboard_files": return "Clipboard files"
+        case "gallery": return "Saved from gallery"
         default: return "Shared from phone"
         }
     }
@@ -5743,6 +6770,18 @@ struct SettingsView: View {
                     }
                     .buttonStyle(.link)
                 }
+                LabeledContent("Gallery cache") {
+                    Button("Clear gallery cache") {
+                        Task {
+                            let reply = await daemon.request("{\"cmd\":\"gallery_clear\"}")
+                            if reply["ok"] as? Bool == true { GalleryStore.shared.clearLocalState() }
+                        }
+                    }
+                    .controlSize(.small)
+                }
+                Text("Gallery thumbnails and full-resolution photos or videos you open are cached under \(Paths.cache.appendingPathComponent("gallery").path). Clearing removes them from this Mac; the phone keeps its originals.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("This port") {
                 Text("Pairing, connection, notifications, clipboard, SMS, PC lock and hotspot are implemented. The phone shows tiles for PC lock, Hotspot, Clipboard sync, App streaming and Screen share / Mobile desktop; the *Streams* section of the Phone page can start and close streams from the PC. Cross Control, phone-as-display and the virtual webcam are not part of this release; show their tiles with the switch above (their taps time out). Screen share streams with video and input verified on a device through the *Screen share* tile.")

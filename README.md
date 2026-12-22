@@ -13,6 +13,8 @@ Pair once by scanning a QR code, and you get:
 - phone **notifications** on the Mac, with quick reply and action buttons
 - **Copy OTP** — a one-time code in a notification copies itself to the Mac, banner hidden
 - **SMS** in a Messages page: threads, conversation view, send, mark read
+- **photo gallery** — browse the phone's photos and videos, preview, save, multi-select and drag
+  straight to Finder
 - **iPhone-style calling** — a ringing card for incoming calls and a menu-bar call pill with
   live timer, mute, speaker and end
 - clipboard sync, both ways — text, plus images and files copied on the phone land on the Mac
@@ -63,8 +65,8 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 <details open>
 <summary><h2>Install</h2></summary>
 
-1. Download **`SmartConnect-1.1.0.dmg`** from the
-   [v1.1.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v1.1.0).
+1. Download **`SmartConnect-1.2.0.dmg`** from the
+   [v1.2.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v1.2.0).
 2. Open the disk image and drag **SmartConnect** into **Applications**.
 3. Launch it. It has no Dock icon by default and lives in the **menu bar** (click the Smart Connect
    menu-bar icon to open the panel, or *Open* to show the main window).
@@ -93,8 +95,9 @@ uses mDNS).
    Mac's tile in the phone app, or press **Connect** in the menu-bar panel. The daemon also
    reconnects on its own after drops and restarts.
 3. **Use it.** Copy text on either side and watch notifications arrive, press **Mirror screen**,
-   stream an app from the grid, read or send an SMS in **Messages**, or lock the PC from the
-   phone's own Smart Connect tile.
+   stream an app from the grid, read or send an SMS in **Messages**, browse the phone's photos and
+   videos in **Gallery** (drag them straight to Finder), or lock the PC from the phone's own Smart
+   Connect tile.
 
 </details>
 
@@ -133,6 +136,7 @@ its protocol work with the Linux project, so details on each service live in the
 | Files sent from the phone | 🟡 | The phone's "send files" service 2 fex offer is pulled in the background and saved to the receive folder (default `~/Downloads/Smart Connect`), with a floating banner (**Show in Finder**) and a **Settings → Files from phone** folder picker and recent list. Built and unit-tested; live phone check pending. |
 | Sending files to the phone (Finder Share + quick panel) | ✅ | Menu-bar **Send** quick action (file/folder picker) and the **Smart Connect** Finder Share extension (`SmartConnectShare.appex`) hand selected items to the daemon's `send_files` command, which starts a TLS+WS+HTTP fex server and advertises a service 2 `FileExSendData` offer (`cmd: 1`). Verified live: the phone connects, pulls the zip and reports `Complete`. |
 | SMS (threads, conversation, send, mark read) | 🟡 | The **Messages** page lists conversations, shows received/sent bubbles, sends through the phone and opens (marks read) a thread. Messages and contact names are backed up locally to `sms-cache.json`, so the list loads immediately after a restart and stays browsable offline. |
+| Phone photo gallery | ✅ | The **Gallery** page (and menu-bar **Gallery** row) shows the phone's photos and videos as a thumbnail grid with All / Photos / Videos filters, Live/iCloud/video badges, photo preview, video download-and-open, Save to Mac, multi-select (click, ⌘-click, Shift-click, Select All) and direct drag-to-Finder. Thumbnails and opened full files are cached privately; **Settings → Data → Clear gallery cache** removes them. Live-verified on a phone for listing, thumbnails, full downloads, saving and clearing. |
 | Calling UI | 🟡 | Ringing / ongoing cards, Accept · Decline · Silence, and the menu-bar call pill. See [Calling](#calling). |
 
 **Mirroring and app streaming**
@@ -280,7 +284,7 @@ The Settings page has:
 - **Advertise every phone feature tile** — advertise every tile the phone can draw, including ones
   this release cannot answer (their taps wait about 20 s on the phone and time out).
 - **Data** — the state folder (`~/Library/Application Support/SmartConnect`), the daemon's running
-  state, and a **Show in Finder** shortcut for the logs.
+  state, a **Clear gallery cache** button, and a **Show in Finder** shortcut for the logs.
 
 Local data lives under:
 
@@ -290,7 +294,8 @@ Local data lives under:
 | `~/Library/Caches/SmartConnect/app-icons/` | the phone's launcher icons |
 | `~/Library/Caches/SmartConnect/apps-cache.json` | the cached app list |
 | `~/Library/Caches/SmartConnect/clipboard/` | cached copies of images copied on the phone before going on the pasteboard |
-| `~/Downloads/Smart Connect/` | default receive folder for files shared from the phone and clipboard file clips |
+| `~/Library/Caches/SmartConnect/gallery/` | cached gallery thumbnails and opened full-resolution photos/videos (owner-only, hashed filenames; clear it in Settings or with `gallery_clear`) |
+| `~/Downloads/Smart Connect/` | default receive folder for files shared from the phone, clipboard file clips and gallery saves |
 
 </details>
 

@@ -6,3 +6,4 @@ Design log for this repository: one line per note. See [CLAUDE.md](../CLAUDE.md)
 - [update-prompt-and-panel.md](update-prompt-and-panel.md) — macOS update prompt as a real app-modal window (fresh GitHub check, Download and Install, retry/cancel) and the menu-bar quick-action icon contrast fix.
 - [sms-local-cache.md](sms-local-cache.md) — persistent SMS/contact backup (`sms-cache.json`), offline/cache-only SMS reads and lighter Messages polling.
 - [menu-bar-icon.md](menu-bar-icon.md) — monochrome template menu-bar icon derived from the real app mark (`MenuBarIcon.png`).
+- [gallery.md](gallery.md) — phone photo gallery over service 168/NFS: pinned mutual TLS, gallery procedures, cache/privacy, macOS grid with multi-select and Finder drag promises.

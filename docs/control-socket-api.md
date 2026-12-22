@@ -10,7 +10,7 @@ that file changes.
 - [Command summary](#command-summary)
 - Commands: [`status`](#status) · [`subscribe`](#subscribe) · [`connect`](#connect) · [`disconnect`](#disconnect) ·
   [`pair`](#pair) · [`set_receive_dir`](#set_receive_dir) · [`watch`](#watch) (with [local events](#local-events-service--1)) · [`send`](#send) ·
-  [`reply`](#reply) · [`notif_mute`](#notif_mute) · [SMS commands](#sms-commands)
+  [`reply`](#reply) · [`notif_mute`](#notif_mute) · [SMS commands](#sms-commands) · [Gallery commands](#gallery-commands)
 - Objects: [the status object](#the-status-object) · [SMS objects](#sms-objects)
 - [Error messages](#error-messages)
 - [The stream host socket](#the-stream-host-socket) (`smartconnect-mirror --host`)
@@ -134,6 +134,11 @@ for line in watch:
 | [`sms_thread`](#sms_thread) | JSON | no (sync needs phone) | `ok` + `thread` + `messages` |
 | [`sms_send`](#sms_send) | JSON | yes | `ok` + `message` + `requestId` + `to` |
 | [`sms_mark_read`](#sms_mark_read) | JSON | yes | `ok` + `message` |
+| [`gallery_list`](#gallery_list) | JSON | yes (stale cache works offline) | `ok` + `category` + `count` + `items` (+ `stale` + `message` when stale) |
+| [`gallery_thumbnail`](#gallery_thumbnail) | JSON | yes (cached thumbnail works offline) | `ok` + `path` |
+| [`gallery_file`](#gallery_file) | JSON | yes (cached full file works offline) | `ok` + `path` + `kind` + `name` + `size` |
+| [`gallery_save`](#gallery_save) | JSON | yes | `ok` + `path` + `name` + `size` |
+| [`gallery_clear`](#gallery_clear) | JSON | no | `ok` + `message` |
 
 ---
 
@@ -292,6 +297,7 @@ Service ids you are likely to see (the payloads are described in the protocol pa
 | 25 | Device status (battery, signal, wallpaper, capabilities) | [device status and tiles](protocol/device-status-and-tiles.md) |
 | 26 | Cross Control | [Cross Control](protocol/cross-control.md) |
 | 100 | Unread message counts and Messages availability (`cmd 1018`) | [SMS](protocol/sms.md) |
+| 168 | File Station: `cmd=1001` NFS handshake and gallery browsing | [file exchange](protocol/file-exchange.md) |
 | 202 | Phone as an external display | [phone as display](protocol/phone-as-display.md) |
 | 204 | SMS | [SMS](protocol/sms.md) |
 | -1 | Not a phone service: the daemon's [local events](#local-events-service--1) | |
@@ -336,7 +342,7 @@ the phone's original paths.
 | Field | Meaning |
 |---|---|
 | `event` | `"files_received"`. |
-| `kind` | `"files"` (regular share, saved to the receive folder), `"clipboard_files"` (saved to the receive folder and put on the clipboard as file URLs), or `"clipboard_image"` (cached under `<cache dir>/clipboard/` and put on the clipboard). |
+| `kind` | `"files"` (regular share, saved to the receive folder), `"clipboard_files"` (saved to the receive folder and put on the clipboard as file URLs), `"clipboard_image"` (cached under `<cache dir>/clipboard/` and put on the clipboard), or `"gallery"` (saved from the phone gallery with `gallery_save`). |
 | `count` | Number of files saved. |
 | `names` | Saved names, relative to the target folder; a collision gets a ` (n)` suffix. |
 | `paths` | Absolute paths of the saved files. |
@@ -535,6 +541,83 @@ Marks one SMS as read on the phone.
 | Request field | Type | Meaning |
 |---|---|---|
 | `id` | integer, required | A message `id` from `sms_thread` (SMS only, not MMS). |
+
+### Gallery commands
+
+The phone's photo gallery, read through File Station (service 168 `cmd=1001` handshake, then NFSv3
+plus the phone's custom `READCATEGORYDIR` / `READTHUMBNAIL` procedures over pinned mutual TLS). The
+daemon sends the handshake automatically after a session starts and reuses the connection. These
+five commands are handled asynchronously, so slow downloads don't block the control socket.
+
+Item ids are opaque strings from `gallery_list`; keep them and pass them back to the other gallery
+commands. The daemon never logs phone filenames or paths. The list is cached for 30 s; thumbnails
+and full files are cached under `$XDG_CACHE_HOME/smartconnect-linux/gallery/` (macOS:
+`~/Library/Caches/SmartConnect/gallery/`) as owner-only files with hashed names.
+
+#### `gallery_list`
+
+Lists one media category. Without a cached copy the phone must be connected; if a refresh fails
+while an earlier list is cached, the reply is `ok:true` with `stale:true` and a `message`.
+
+```
+→ {"cmd":"gallery_list","category":7,"refresh":true}
+← {"ok":true,"category":7,"count":2,"items":[{"id":"<opaque-id>","name":"<display-name>","kind":"image","size":22294,"modifiedMs":1761000000000,"createdMs":1761000000000,"live":false,"icloud":false,"snapshot":false}]}
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `category` | integer, optional, default `7` | Gallery category; the daemon accepts `0`–`8`, and `7` is the whole gallery (photos and videos, newest first). |
+| `refresh` | boolean, optional, default `false` | Bypass the 30-second in-memory list cache. |
+
+| Item field | Meaning |
+|---|---|
+| `id` | Opaque item id used by the other gallery commands. |
+| `name` | The phone's display filename (used for saving and Finder drags; not logged). |
+| `kind` | `"image"` or `"video"`. |
+| `size` | File size in bytes (may be `0` if the phone didn't report it). |
+| `modifiedMs`, `createdMs` | Timestamps in milliseconds (`0` if unknown). |
+| `live`, `icloud`, `snapshot` | Phone-reported flags (Live Photo, iCloud item, snapshot). |
+
+#### `gallery_thumbnail`
+
+Returns the local path of a JPEG thumbnail (quality 80), downloading and caching it on first use.
+
+```
+→ {"cmd":"gallery_thumbnail","id":"<opaque-id>"}
+← {"ok":true,"path":"<cache-dir>/gallery/thumbs/<hash>.jpg"}
+```
+
+#### `gallery_file`
+
+Returns the local path of the full-resolution photo or video, downloading it through NFS `LOOKUP` +
+`READ` and caching it on first use. The cache filename gets a safe extension derived from the
+display name so Finder and media players can open it.
+
+```
+→ {"cmd":"gallery_file","id":"<opaque-id>"}
+← {"ok":true,"path":"<cache-dir>/gallery/full/<hash>.jpg","kind":"image","name":"<display-name>","size":22294}
+```
+
+#### `gallery_save`
+
+Copies the full file into the configured [receive folder](#set_receive_dir) with a sanitised,
+collision-free name, records it in `recentFiles`, and sends a [`files_received`](#local-events-service--1)
+local event with `kind:"gallery"`.
+
+```
+→ {"cmd":"gallery_save","id":"<opaque-id>"}
+← {"ok":true,"path":"<receive-dir>/<name>.jpg","name":"<name>.jpg","size":22294}
+```
+
+#### `gallery_clear`
+
+Deletes the local gallery cache folder and its in-memory list cache. Does not affect files already
+saved to the receive folder or anything on the phone.
+
+```
+→ {"cmd":"gallery_clear"}
+← {"ok":true,"message":"gallery cache cleared"}
+```
 
 ## The status object
 
