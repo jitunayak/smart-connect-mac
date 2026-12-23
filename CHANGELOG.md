@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-23
+
 ### Fixed
 
 - macOS app: automatic update checks now also run when the app is opened/activated (main window,

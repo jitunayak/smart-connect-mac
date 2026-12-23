@@ -77,9 +77,9 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 <summary><h2>Install</h2></summary>
 
 1. Download the disk image for your Mac from the
-   [v2.2.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.2.0):
-   - **Apple Silicon (`arm64`)**: `SmartConnect-2.2.0-arm64.dmg`
-   - **Intel (`x86_64`)**: `SmartConnect-2.2.0-x86_64.dmg`
+   [v2.2.1 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.2.1):
+   - **Apple Silicon (`arm64`)**: `SmartConnect-2.2.1-arm64.dmg`
+   - **Intel (`x86_64`)**: `SmartConnect-2.2.1-x86_64.dmg`
 2. Open the disk image and drag **SmartConnect** into **Applications**.
 3. Launch it. It has no Dock icon by default and lives in the **menu bar** (click the Smart Connect
    menu-bar icon to open the panel, or *Open* to show the main window).

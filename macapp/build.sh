@@ -19,7 +19,7 @@ cd "$ROOT"
 
 APP_NAME="SmartConnect"
 BUNDLE_ID="app.smartconnect.mac"
-VERSION="2.2.0"
+VERSION="2.2.1"
 BUILD_DIR="$ROOT/build"
 DIST_DIR="$ROOT/dist"
 APPEX_NAME="SmartConnectShare"
