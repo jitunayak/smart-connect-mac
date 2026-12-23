@@ -8,6 +8,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+### Changed
+
+- macOS app: the Home header's **Phone**, **Messages** and **Settings** buttons now use the same
+  circular icon-badge and caption style as **DND**, **Mirror** and **Desktop**, so every header
+  icon looks consistent.
+
 ## [2.2.1] - 2026-12-23
 
 ### Fixed

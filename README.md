@@ -141,7 +141,7 @@ its protocol work with the Linux project, so details on each service live in the
 
 | Feature | Status | Notes |
 |---|---|---|
-| Bento Home dashboard | ✅ | **Home** fills the window (no sidebar) and shows glass **App streaming**, **Gallery**, **Send files** and **Notifications** tiles with live previews; clicking a tile expands it in place (with a **Home** / **Esc** back button) and the narrow-window layout stacks the tiles in a scrollable column. Also carries the device header with **DND / Mirror / Desktop** shortcuts and Phone / Messages / Settings icons that open those panes on the main screen. See [Usage](docs/usage.md#macos-app-home). |
+| Bento Home dashboard | ✅ | **Home** fills the window (no sidebar) and shows glass **App streaming**, **Gallery**, **Send files** and **Notifications** tiles with live previews; clicking a tile expands it in place (with a **Home** / **Esc** back button) and the narrow-window layout stacks the tiles in a scrollable column. The device header carries **DND / Mirror / Desktop** shortcuts and matching **Phone** / **Messages** / **Settings** icon badges that open those panes on the main screen. See [Usage](docs/usage.md#macos-app-home). |
 | Liquid Glass interface | ✅ | Native SwiftUI `.glassEffect` and `GlassEffectContainer` on macOS 26 and newer, with `.ultraThinMaterial` fallback cards for the macOS 13 deployment target. |
 
 **Phone gallery**

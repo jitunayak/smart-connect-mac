@@ -4620,30 +4620,15 @@ private struct HomeHeader: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!daemon.online)
         }
-        Button {
+        headerAction(icon: "iphone", label: "Phone", selected: false) {
             WindowActionBridge.shared.openSection(1)
-        } label: {
-            Image(systemName: "iphone")
-                .font(.system(size: 13, weight: .medium))
         }
-        .buttonStyle(.borderless)
-        .help("Phone details")
-        Button {
+        headerAction(icon: "ellipsis.message", label: "Messages", selected: false) {
             WindowActionBridge.shared.openSection(3)
-        } label: {
-            Image(systemName: "ellipsis.message")
-                .font(.system(size: 13, weight: .medium))
         }
-        .buttonStyle(.borderless)
-        .help("Messages")
-        Button {
+        headerAction(icon: "gearshape", label: "Settings", selected: false) {
             WindowActionBridge.shared.openSection(5)
-        } label: {
-            Image(systemName: "gearshape")
-                .font(.system(size: 13, weight: .medium))
         }
-        .buttonStyle(.borderless)
-        .help("Settings")
     }
 
     private func headerAction(icon: String, label: String, selected: Bool,
@@ -4660,6 +4645,7 @@ private struct HomeHeader: View {
                     .font(.system(size: 9, weight: .medium))
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
             .frame(width: 44)
             .contentShape(Rectangle())

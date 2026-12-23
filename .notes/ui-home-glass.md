@@ -14,7 +14,8 @@
   - Notifications: the newest 2–3 alerts with their real source icons.
 - The device header carries the phone name, status pills, **DND / Mirror / Desktop** shortcuts when
   connected, and **Connect** / **Pair phone…** when not. Phone-details, Messages and Settings
-  buttons open those pages as in-place panes on the main screen.
+  buttons open those pages as in-place panes on the main screen; all header actions (DND, Mirror,
+  Desktop, Phone, Messages, Settings) share the same circular icon-badge + caption style.
 - There is no sidebar/rail: the bento Home fills the window. **Phone**, **Messages**, **Gallery**
   and **Settings** are panes with a **Home** back button; Settings is ported into the main window.
 - The UI uses Apple's native Liquid Glass on macOS 26+: `glassEffect(.regular.interactive(), in:)`
@@ -42,7 +43,9 @@
     `SettingsView(embedded:)`.
   - `SendFilesHomeView` — `onDrop(of: [.fileURL])` collects dropped file URLs and calls
     `FileSender.shared.send(paths:)`; **Choose files…** calls `FileSender.shared.pickAndSend()`.
-  - `HomeHeader` — device strip, stream actions, Phone / Messages / Settings buttons.
+  - `HomeHeader` — device strip, stream actions, Phone / Messages / Settings buttons all rendered
+  through the shared `headerAction(icon:label:selected:action:)` badge so the header stays visually
+  uniform.
 - `GalleryView`, `NotificationsView`, `MessagesView` and `SettingsView` carry an `embedded`
   initializer flag so the expanded pane provides the title and padding; `MessagesView` and
   `SettingsView` hide their background/inset when embedded.
