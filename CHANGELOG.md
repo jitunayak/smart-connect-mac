@@ -14,6 +14,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
   around its rounded corners, uses a clear border instead of green/secondary outlines, and uses
   native Liquid Glass on macOS 26+ (with the ultra-thin material fallback).
 
+### Changed
+
+- macOS app: the main window's sidebar is gone — **Home** fills the window, and **Phone**,
+  **Messages** and **Settings** open as in-place panes from the Home header icons and menu-bar
+  rows (the full Settings page is ported to the main screen).
+- macOS app: **Notifications** are now roomy Liquid Glass cards with large 42 pt source icons,
+  comfortable title/body typography, glass **Reply** / **Open** / **Copy OTP** pills and a glass
+  **Clear handled** button; the Home notifications preview and menu-bar rows also use larger icons
+  and more spacing.
+
 ## [2.1.0] - 2026-12-22
 
 ### Fixed

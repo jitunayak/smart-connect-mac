@@ -28,7 +28,7 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
 
 | Front-end | What it can do |
 |---|---|
-| Smart Connect.app (macOS) | Native SwiftUI menu-bar app (no Dock icon by default). The menu-bar panel has the device card, quick actions and status rows; the main window has a glass rail (*Home / Phone / Notifications / Messages / Gallery / Settings*) and a bento **Home** dashboard. See [macOS app Home](#macos-app-home). |
+| Smart Connect.app (macOS) | Native SwiftUI menu-bar app (no Dock icon by default). The menu-bar panel has the device card, quick actions and status rows; the main window is a single-screen Liquid Glass bento **Home** with in-place panes for Phone, Messages and Settings. See [macOS app Home](#macos-app-home). |
 | The Smart Connect app on the phone | Pair (scan the QR), Connect, Disconnect, and the tiles on the PC's device page (App streaming, Cross Control, PC lock, Hotspot, Webcam). Starting the PC's screen on the phone. |
 | GTK app (`smartconnect-gui`, **Smart Connect** in the app launcher) | A header **device menu** (left of the title) shows the connected device and holds *Pair new phone…*, *Preferences* (the *Start at login* switch) and *Connect/Disconnect*. A view switcher has five pages. *Phone*: a phone card (wallpaper, name, an inline battery / Wi-Fi / mobile / Bluetooth row, and **Mirror screen**), an unread-messages shortcut, and a Cross Control switch with an edge picker. While the phone is away the card keeps showing the last connected phone (dimmed last-known values, "last connected …") with a **Connect** button; with no phone paired it offers **Pair a phone**. If the Smart Connect service isn't running, the window says so, shows the last phone, and has a **Start service** button. *Apps*: a search box, Recent chips and an icon grid to stream single phone apps. *Display*: the phone as a second monitor or a copy of your screen (Layout / Experimental / Advanced groups). *Files*: mount the phone's storage, quick-folder shortcuts, and storage settings. *Notifications*: notifications grouped under *Today* with reply boxes, a ⋯ menu (*Open on phone*, *Dismiss*, *Mute app*) and per-app mute. Pairing opens in a dialog. In a narrow window the page switcher moves to the bottom. It also puts a [tray icon](#tray-icon-and-background-running) in the system tray and starts the daemon when you open it. |
 | Noctalia plugin | Bar pill with battery level. Panel with the phone card (wallpaper, battery, signal, unread count), Connect/Disconnect, the pairing QR, Mirror screen, Cross Control with an edge selector, Phone as display with an Extend/Duplicate switch, a Phone files tile (mount, open, unmount), and recent notifications with reply boxes and mute buttons. Settings for the display, the phone files and the muted apps. An [IPC target](#noctalia-ipc) for keybindings. |
@@ -53,14 +53,16 @@ The main window opens on **Home**, a bento dashboard with four glass cards:
 
 Clicking a tile expands it in place with a **Home** back button (or press **Esc**) to return to the
 grid. The header carries the phone name, status pills and, when connected, **DND / Mirror /
-Desktop** shortcuts; the **Connect** / **Pair phone…** button and the phone-details button switch to
-the *Phone* page. In narrow windows the tiles stack in a single scrollable column.
+Desktop** shortcuts; the **Connect** / **Pair phone…** button and the header's phone, Messages and
+Settings icons open those pages as in-place panes on the main screen. The Settings pane holds all
+the app preferences (updates, notifications, files, appearance, experimental and data controls).
+In narrow windows the tiles stack in a single scrollable column.
 
 The window uses Apple's **Liquid Glass** (`.glassEffect`) on macOS 26 and newer, with translucent
-material fallback cards on macOS 13–15. The left rail holds a compact device card (live wallpaper
-thumbnail, name, connection state) and the *Home / Phone / Notifications / Messages / Gallery /
-Settings* pages. The *Phone* page keeps the detailed connection info, pairing QR and stream
-controls.
+material fallback cards on macOS 13–15. There is no sidebar: the bento Home and its header fill the
+window, and the *Phone*, *Messages*, *Gallery* and *Settings* panes open from the header icons,
+bento tiles or menu-bar rows and return with the **Home** back button. The *Phone* pane keeps the
+detailed connection info, pairing QR and stream controls.
 
 ## Running the daemon
 
@@ -258,10 +260,11 @@ which apps it forwards.
 - **Multi-line messages:** for chat notifications the body shows up to the last 4 messages. In group
   conversations each line is prefixed with the sender. Bodies are cut at 600 characters.
 - **macOS app:** the *Notifications* page (and the menu-bar panel's Notifications card) keep older
-  notifications instead of rotating them out (up to 300 shown, deduplicated). They split into
-  **New** (untouched, with Reply/Open) and **Earlier** — opened, replied to or dismissed on the
-  phone — as a dimmed section with an envelope-open marker, one clear ✕ per row and a
-  *Clear handled* button.
+  notifications instead of rotating them out (up to 300 shown, deduplicated). Each alert is a
+  roomy Liquid Glass card with a large 42 pt source icon, a semibold title and a readable body
+  (up to 6 lines), with **Reply** / **Open** / **Copy OTP** as glass pills in the footer. They
+  split into **New** and **Earlier** — opened, replied to or dismissed on the phone — with a
+  *Handled* badge, one remove ✕ per earlier card and a *Clear handled* pill.
 - **Quick reply** (✅): if the app supports replies, the notification gets a **Reply** button (it is
   also the default click action). It opens a small reply window: type, press Enter to send, Esc to
   cancel. The GTK app's *Notifications* page and the Noctalia panel also show reply boxes under
@@ -924,8 +927,8 @@ like the CLI and the GTK app.
 Status: ✅ verified on a phone (macOS app and daemon).
 
 The phone's gallery is browsed through the same File Station NFS service used for phone files. Open
-**Gallery** from the **Home** bento tile or the macOS app's rail, or choose **Gallery** in the
-menu-bar panel. The page loads the phone's photos and videos, newest first, as a thumbnail grid:
+**Gallery** from the **Home** bento tile (or the menu-bar panel's **Gallery** row), or choose
+**Gallery** in the menu-bar panel; use the **Home** back button to return. The page loads the phone's photos and videos, newest first, as a thumbnail grid:
 
 - **Grid:** adaptive thumbnails with **All / Photos / Videos** filters, video, Live and iCloud
   badges, item counts, and a **Refresh** button. Thumbnails download lazily (five at a time) and

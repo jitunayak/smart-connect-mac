@@ -3689,18 +3689,21 @@ struct MenuNotificationsSection: View {
     }
 
     private func noteRow(_ note: PhoneNotification, isHandled: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 16)
-                Text(note.app).font(.caption2).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 24)
+                Text(note.app).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 if isHandled {
                     Button {
                         daemon.removeNote(key: note.key)
                     } label: {
-                        Image(systemName: "xmark").font(.system(size: 8))
+                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.primary.opacity(0.07)))
                     }
                     .buttonStyle(.plain)
+                    .help("Remove notification")
                 } else {
                     if note.isCall == true {
                         // Calls: iPhone-calling card (avatar, name, round Accept/Decline/End)
@@ -3728,8 +3731,8 @@ struct MenuNotificationsSection: View {
                     }
                 }
             }
-            Text(note.title).font(.callout).lineLimit(1)
-            Text(note.body).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            Text(note.title).font(.callout.weight(.medium)).lineLimit(2)
+            Text(note.body).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             if replying?.key == note.key {
                 HStack(spacing: 6) {
                     TextField("Reply…", text: _replyText.projectedValue)
@@ -3744,8 +3747,11 @@ struct MenuNotificationsSection: View {
                 }
             }
         }
-        .opacity(isHandled ? 0.65 : 1)
-        .padding(.top, 2)
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.primary.opacity(0.05)))
+        .opacity(isHandled ? 0.7 : 1)
     }
 }
 
@@ -4256,25 +4262,25 @@ private struct HomeDashboard: View {
                             .multilineTextAlignment(.center)
                     }
                 } else {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 8) {
                         ForEach(Array(notes.prefix(3))) { note in
-                            HStack(spacing: 8) {
-                                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 22)
-                                VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 10) {
+                                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 28)
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(note.title)
-                                        .font(.caption.weight(.semibold))
+                                        .font(.system(size: 12.5, weight: .semibold))
                                         .lineLimit(1)
                                     Text(note.body)
-                                        .font(.caption2)
+                                        .font(.system(size: 11.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(Color.primary.opacity(0.05)))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.primary.opacity(0.055)))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -5182,48 +5188,35 @@ struct NotificationsView: View {
         let all = daemon.recentNotifications
         let fresh = all.filter { !daemon.handledKeys.contains($0.key) }
         let handled = all.filter { daemon.handledKeys.contains($0.key) }
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                if !embedded {
-                    Text("Phone notifications").font(.title2.bold())
-                }
-                Spacer()
-                if !handled.isEmpty {
-                    Button("Clear handled") { daemon.removeAllHandled() }
-                        .controlSize(.small)
-                }
-            }
+        return VStack(alignment: .leading, spacing: 14) {
+            notificationHeader(fresh: fresh, handled: handled, all: all)
             if all.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "bell.slash").font(.system(size: 32)).foregroundStyle(.secondary)
-                    Text("No notifications").font(.headline)
-                    Text("Notifications from the phone appear here while it is connected.")
-                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyState
             } else {
                 // Untouched notifications stay on top; the opened/replied/dismissed ones move to
                 // an "Earlier" section and stay listed until cleared.
-                List {
-                    if !fresh.isEmpty {
-                        Section("New") {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if !fresh.isEmpty {
+                            sectionLabel("New", detail: "\(fresh.count)")
                             ForEach(fresh) { note in
-                                noteRow(note, isHandled: false)
+                                noteCard(note, isHandled: false)
                             }
                         }
-                    }
-                    if !handled.isEmpty {
-                        Section("Earlier (opened, replied to or dismissed)") {
+                        if !handled.isEmpty {
+                            sectionLabel("Earlier", detail: "opened, replied to or dismissed")
+                                .padding(.top, fresh.isEmpty ? 0 : 6)
                             ForEach(handled) { note in
-                                noteRow(note, isHandled: true)
+                                noteCard(note, isHandled: true)
                             }
                         }
                     }
+                    .padding(.horizontal, 2)
+                    .padding(.vertical, 4)
                 }
-                .scrollContentBackground(.hidden)
             }
         }
-        .padding(8)
+        .padding(embedded ? 4 : 12)
         .sheet(item: _replying.projectedValue) { note in
             VStack(alignment: .leading, spacing: 12) {
                 Text(note.title).font(.headline)
@@ -5247,54 +5240,215 @@ struct NotificationsView: View {
         }
     }
 
-    private func noteRow(_ note: PhoneNotification, isHandled: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 18)
-                Text(isHandled ? note.app + " · handled" : note.app)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if isHandled {
-                    Button {
-                        daemon.removeNote(key: note.key)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption)
+    /// A roomy header: page title when standalone, or a quiet summary when a Home pane already
+    /// shows the title, plus the glass Clear handled pill.
+    private func notificationHeader(fresh: [PhoneNotification], handled: [PhoneNotification],
+                                    all: [PhoneNotification]) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            if !embedded {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Phone notifications").font(.title2.bold())
+                    if !all.isEmpty {
+                        Text(all.count == 1 ? "1 notification" : "\(all.count) notifications")
+                            .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.link)
-                } else {
-                    if note.isCall == true {
-                        CallCardView(note: note, compact: true)
-                    } else {
-                        if let code = OTPFinder.otp(in: note.body) {
-                            copyPill(note: note, code: code,
-                                     copied: copied, markCopied: { key in
-                                         _copied.wrappedValue.insert(key)
-                                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                             _copied.wrappedValue.remove(key)
-                                         }
-                                     })
-                        }
-                        if note.replyable {
-                            Button("Reply") {
-                                replying = note
-                                replyText = ""
-                            }
-                            .buttonStyle(.link)
-                        }
-                        Button("Open") {
-                            daemon.openOnPhone(key: note.key, service: note.service, app: note.app, pkg: note.pkg)
-                        }
-                        .buttonStyle(.link)
+                }
+            } else if !all.isEmpty {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(fresh.isEmpty ? Color.secondary.opacity(0.5) : Color.accentColor)
+                        .frame(width: 8, height: 8)
+                    Text(fresh.isEmpty ? "All caught up" : "\(fresh.count) new")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(fresh.isEmpty ? .secondary : .primary)
+                    if !handled.isEmpty {
+                        Text("· \(handled.count) earlier")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            Text(note.title).font(isHandled ? .callout : .headline)
-            Text(note.body).font(.callout).foregroundStyle(.secondary).lineLimit(4)
+            Spacer(minLength: 0)
+            if !handled.isEmpty {
+                Button {
+                    daemon.removeAllHandled()
+                } label: {
+                    Label("Clear handled", systemImage: "checkmark.circle")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                }
+                .buttonStyle(.plain)
+                .glassSurface(cornerRadius: 12, interactive: true)
+                .help("Remove opened, replied to or dismissed notifications")
+            }
         }
-        .opacity(isHandled ? 0.6 : 1)
-        .padding(.vertical, 4)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "bell.slash")
+                .font(.system(size: 28, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 68, height: 68)
+                .glassSurface(cornerRadius: 34)
+            VStack(spacing: 5) {
+                Text("No notifications").font(.title3.weight(.semibold))
+                Text("Notifications from the phone appear here while it is connected.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 24)
+    }
+
+    private func sectionLabel(_ title: String, detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(detail)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    /// A single notification card: generous padding, a 42 pt source icon, readable title/body
+    /// hierarchy, and glass action pills in a footer row.
+    private func noteCard(_ note: PhoneNotification, isHandled: Bool) -> some View {
+        Group {
+            if note.isCall == true {
+                callCard(note, isHandled: isHandled)
+            } else {
+                standardCard(note, isHandled: isHandled)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassSurface(cornerRadius: 20, tint: isHandled ? nil : Color.accentColor.opacity(0.05))
+        .opacity(isHandled ? 0.72 : 1)
+    }
+
+    private func standardCard(_ note: PhoneNotification, isHandled: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 14) {
+                NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 42)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(note.app.isEmpty ? "Notification" : note.app)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if isHandled {
+                            Text("Handled")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        }
+                        Spacer(minLength: 4)
+                        if isHandled {
+                            removeButton(note)
+                        }
+                    }
+                    if !note.title.isEmpty {
+                        Text(note.title)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !note.body.isEmpty {
+                        Text(note.body)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.primary.opacity(0.8))
+                            .lineLimit(6)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            if !isHandled {
+                actionRow(note)
+                    .padding(.leading, 56)
+            }
+        }
+    }
+
+    private func callCard(_ note: PhoneNotification, isHandled: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                CallCardView(note: note, compact: true)
+                if isHandled {
+                    removeButton(note)
+                }
+            }
+            if !note.body.isEmpty && note.body != note.title {
+                Text(note.body)
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 56)
+            }
+        }
+    }
+
+    private func actionRow(_ note: PhoneNotification) -> some View {
+        HStack(spacing: 8) {
+            if let code = OTPFinder.otp(in: note.body) {
+                copyPill(note: note, code: code,
+                         copied: copied, markCopied: { key in
+                             _copied.wrappedValue.insert(key)
+                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                 _copied.wrappedValue.remove(key)
+                             }
+                         })
+            }
+            Spacer(minLength: 0)
+            if note.replyable {
+                actionPill("Reply", icon: "arrowshape.turn.up.left.fill") {
+                    replying = note
+                    replyText = ""
+                }
+            }
+            actionPill("Open", icon: "arrow.up.right.square") {
+                daemon.openOnPhone(key: note.key, service: note.service, app: note.app, pkg: note.pkg)
+            }
+        }
+    }
+
+    private func actionPill(_ title: String, icon: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 12.5, weight: .medium))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+        }
+        .buttonStyle(.plain)
+        .glassSurface(cornerRadius: 12, interactive: true)
+    }
+
+    private func removeButton(_ note: PhoneNotification) -> some View {
+        Button {
+            daemon.removeNote(key: note.key)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.primary.opacity(0.07)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Remove notification")
+        .accessibilityLabel("Remove notification")
     }
 }
 

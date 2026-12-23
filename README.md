@@ -10,9 +10,9 @@ smart-connect-mac makes a Mac show up in Motorola's **Smart Connect** phone app 
 Windows PC. The phone runs the stock, unmodified app: no root, no extra app, no developer options.
 Pair once by scanning a QR code, and you get:
 
-- a **bento Home** dashboard with expandable **App streaming**, **Gallery**, **Send files** and
+- a **single-screen bento Home** dashboard with expandable **App streaming**, **Gallery**, **Send files** and
   **Notifications** tiles, built with Apple's **Liquid Glass** on macOS 26+ (and translucent
-  material cards on macOS 13–15)
+  material cards on macOS 13–15), plus in-place Phone, Messages and Settings panes
 - **phone photo gallery** — browse the phone's photos and videos in a native **Gallery** page, filter
   by photos or videos, preview, save to Mac, multi-select and drag straight to Finder
 - phone **notifications** on the Mac, with quick reply and action buttons
@@ -36,7 +36,7 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 
 | New Home UI |
 |---|
-| ![New Home dashboard with the Liquid Glass rail, top bar quick settings (DND, Mirror, Desktop) and the App streaming, Gallery, Send files and Notifications bento tiles](docs/img/home.png) |
+| ![New Home dashboard with the Liquid Glass header (DND, Mirror, Desktop) and the App streaming, Gallery, Send files and Notifications bento tiles](docs/img/home.png) |
 
 | Gallery |
 |---|
@@ -141,8 +141,8 @@ its protocol work with the Linux project, so details on each service live in the
 
 | Feature | Status | Notes |
 |---|---|---|
-| Bento Home dashboard | ✅ | **Home** shows glass **App streaming**, **Gallery**, **Send files** and **Notifications** tiles with live previews; clicking a tile expands it in place (with a **Home** / **Esc** back button) and the narrow-window layout stacks the tiles in a scrollable column. Also carries the device header with **DND / Mirror / Desktop** shortcuts. See [Usage](docs/usage.md#macos-app-home). |
-| Liquid Glass interface | ✅ | Native SwiftUI `.glassEffect` and `GlassEffectContainer` on macOS 26 and newer, with `.ultraThinMaterial` fallback cards for the macOS 13 deployment target; the rail carries a compact live-wallpaper device card. |
+| Bento Home dashboard | ✅ | **Home** fills the window (no sidebar) and shows glass **App streaming**, **Gallery**, **Send files** and **Notifications** tiles with live previews; clicking a tile expands it in place (with a **Home** / **Esc** back button) and the narrow-window layout stacks the tiles in a scrollable column. Also carries the device header with **DND / Mirror / Desktop** shortcuts and Phone / Messages / Settings icons that open those panes on the main screen. See [Usage](docs/usage.md#macos-app-home). |
+| Liquid Glass interface | ✅ | Native SwiftUI `.glassEffect` and `GlassEffectContainer` on macOS 26 and newer, with `.ultraThinMaterial` fallback cards for the macOS 13 deployment target. |
 
 **Phone gallery**
 
@@ -156,7 +156,7 @@ its protocol work with the Linux project, so details on each service live in the
 
 | Feature | Status | Notes |
 |---|---|---|
-| Phone notifications with quick reply | ✅ | Shown in the menu-bar panel, the Notifications page and as floating banners with the source app's real icon. Reply from a banner, the panel or the window. |
+| Phone notifications with quick reply | ✅ | Shown in the menu-bar panel, the Notifications page and as floating banners with the source app's real icon. The macOS Notifications pane uses roomy Liquid Glass cards with large 42 pt icons, comfortable title/body typography and glass Reply/Open/Copy OTP pills. Reply from a banner, the panel or the window. |
 | Copy OTP | ✅ | A one-time code in a notification (or an SMS) copies itself to the Mac's pasteboard on arrival while the banner hides the code behind bullets; *Copy OTP* stays as a fallback. See [Copy OTP](#copy-otp). |
 | Notification action buttons ("Mark as read", ...) | 🟡 | Sent to the phone through a short, windowless app-streaming session, as the Windows app does. |
 | Open on phone | 🟡 | Opens the app in a streamed window for apps that have no reply action. |
