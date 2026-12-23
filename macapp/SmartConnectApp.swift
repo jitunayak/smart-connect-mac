@@ -2717,8 +2717,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        UpdateChecker.shared.checkIfDue()
         if !flag { showMainWindow() }
         return true
+    }
+
+    /// The app became active (clicked from Finder/Dock, menu-bar panel opened, or a window came
+    /// forward): check for a release that may have been published since the last look. Throttled
+    /// inside `checkIfDue`, so ordinary clicks while the app is already up to date stay cheap.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        UpdateChecker.shared.checkIfDue()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -2738,6 +2746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// bar app also wants a reliable programmatic entry point (first run, Dock reopen, URL).
     func showMainWindow() {
         NSLog("SmartConnect: showMainWindow called, existing=\(mainWindow != nil)")
+        UpdateChecker.shared.checkIfDue()
         if let mainWindow {
             mainWindow.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
@@ -2999,6 +3008,7 @@ struct MenuContent: View {
         }
         .padding(12)
         .frame(width: 364)
+        .onAppear { UpdateChecker.shared.checkIfDue() }
     }
 
     /// The Tether-style device card: phone outline, bold name, status pills and three quick
@@ -7150,11 +7160,13 @@ private struct GalleryPreviewView: View {
 // MARK: - Update checker
 
 /// Looks for a newer build of this project among its GitHub releases. One fresh check runs a
-/// few seconds after launch and every check bypasses URL caching, so a just-published release
-/// is seen immediately. A newer release opens a floating prompt window with **Download and Install**
-/// (fetch the release's disk image, replace this bundle and restart), **View Release** and
-/// **Later**; Settings ✓ *Updates* shows the same state and can also update in place — see
-/// `install` below.
+/// few seconds after launch, again whenever the app is opened/activated (the menu-bar panel or
+/// main window comes up) and every hour while it keeps running; automatic checks are throttled
+/// so opening the app repeatedly does not hammer GitHub. Every check bypasses URL caching, so a
+/// just-published release is seen immediately. A newer release opens a floating prompt window
+/// with **Download and Install** (fetch the release's disk image, replace this bundle and
+/// restart), **View Release** and **Later**; Settings ✓ *Updates* shows the same state and can
+/// also update in place — see `install` below.
 @MainActor
 final class UpdateChecker: ObservableObject {
     static let shared = UpdateChecker()
@@ -7209,6 +7221,17 @@ final class UpdateChecker: ObservableObject {
     @Published private(set) var install: Install = .idle
     private var launchScheduled = false
     private var installTask: Task<Void, Never>?
+    /// When the last automatic/manual check started, used to throttle checks triggered by
+    /// opening the app (menu-bar panel, main window, activation) to one per few minutes.
+    private var lastAttempt: Date?
+    /// Automatic checks wait until shortly after launch (the delayed launch check owns the first
+    /// request) and then run at most once per `autoCheckInterval`.
+    private var autoCheckDelayUntil: Date?
+    private let autoCheckInterval: TimeInterval = 5 * 60
+    /// The release tag whose prompt was already offered in this session, so dismissing it with
+    /// **Later** does not pop it back up on the next automatic check.
+    private var promptedTag: String?
+    private var periodicTimer: Timer?
     /// Set by `--self-test-update`: the made-up release stands in for a real one, so the launch
     /// check and the button on the Updates page leave it alone instead of overwriting it.
     private var selfTest = false
@@ -7275,40 +7298,72 @@ final class UpdateChecker: ObservableObject {
         return f
     }()
 
-    /// The launch-time check: scheduled once, a few seconds in. Both this and the Settings
-    /// button run a fresh check; a newer release opens the update prompt.
+    /// The launch-time check: scheduled once, a few seconds in. Also starts an hourly timer so a
+    /// menu-bar copy that was launched at login and never quit still discovers releases published
+    /// later. Both this and the Settings button run a fresh check; a newer release opens the
+    /// update prompt.
     func checkOnLaunch() {
         guard !launchScheduled else { return }
         launchScheduled = true
+        autoCheckDelayUntil = Date().addingTimeInterval(6)
         Task {
             try? await Task.sleep(nanoseconds: 6_000_000_000)
-            await run()
+            self.autoCheckDelayUntil = nil
+            self.checkIfDue()
         }
+        let timer = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.checkIfDue() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        periodicTimer = timer
+    }
+
+    /// Called whenever the app is opened — app activation, the main window coming forward, or the
+    /// menu-bar panel opening — and by the hourly timer. Automatic checks are throttled to one per
+    /// `autoCheckInterval`, so opening the app is enough to pick up a release published since the
+    /// last check without issuing a request on every click.
+    func checkIfDue() {
+        guard launchScheduled, !selfTest, phase != .checking else { return }
+        if let until = autoCheckDelayUntil, Date() < until { return }
+        if let lastAttempt, Date().timeIntervalSince(lastAttempt) < autoCheckInterval { return }
+        Task { await run(auto: true) }
     }
 
     /// What Settings calls: a fresh check on demand (and a newer release opens the same prompt).
     func check() async {
-        await run()
+        promptedTag = nil
+        await run(auto: false)
     }
 
-    private func run() async {
+    private func run(auto: Bool) async {
         guard phase != .checking, !selfTest else { return } // one request at a time against GitHub's rate limit
         phase = .checking
+        lastAttempt = Date()
+        if auto {
+            NSLog("SmartConnect: updates: checking (current \(Self.version))")
+        }
         do {
             let release = try await Self.fetch()
             self.release = release
             checkedAt = Date()
             if Self.isNewer(release.tag, than: Self.version) {
                 phase = .available
-                UpdatePromptController.shared.present()
+                if promptedTag != release.tag {
+                    promptedTag = release.tag
+                    UpdatePromptController.shared.present()
+                }
             } else {
                 phase = .current
             }
+            NSLog("SmartConnect: updates: \(auto ? "auto " : "")checked: latest \(release.tag), current \(Self.version)")
         } catch let e as UpdateError {
             phase = .failed(e.message)
+            NSLog("SmartConnect: updates: check failed: \(e.message)")
         } catch {
-            phase = .failed((error as? URLError)?.code == .notConnectedToInternet
-                            ? "this Mac is offline" : error.localizedDescription)
+            let message = (error as? URLError)?.code == .notConnectedToInternet
+                ? "this Mac is offline" : error.localizedDescription
+            phase = .failed(message)
+            NSLog("SmartConnect: updates: check failed: \(message)")
         }
     }
 
@@ -8045,7 +8100,7 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Text("Checks the project's GitHub releases fresh (bypassing cached responses) a few seconds after launch and whenever you press the button; a newer version opens an update prompt with **Download and Install**, **View Release** and **Later**. *Download and Install* fetches the release's disk image, replaces this copy with it and starts the new one — the app restarts, your settings and pairing state stay in the state folder. A release ships without an image (or you prefer your own way), *View release* opens the page in your browser.")
+                Text("Checks the project's GitHub releases fresh (bypassing cached responses) a few seconds after launch, whenever you open the app (activation, main window or menu-bar panel), hourly while it runs, and whenever you press the button; a newer version opens an update prompt with **Download and Install**, **View Release** and **Later**. *Download and Install* fetches the release's disk image, replaces this copy with it and starts the new one — the app restarts, your settings and pairing state stay in the state folder. A release ships without an image (or you prefer your own way), *View release* opens the page in your browser.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

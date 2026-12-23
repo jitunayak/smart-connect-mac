@@ -283,10 +283,13 @@ The Settings page has:
 - **Start SmartConnect at login**.
 - **Updates** — *This copy* (the running version), the state of the project's GitHub releases, a
   **Check for Updates** button and a link to the release page. Every check is fresh (no
-  `URLCache` and `Cache-Control: no-cache`); one silent check runs a few seconds after launch, and
-  a tag newer than the copy you run pops up a floating **update prompt** window with the release
-  title, version detail, notes and asset size plus **Download and Install**, **View Release** and
-  **Later** (the same prompt appears from **Check for Updates** and `--self-test-update`). Failures
+  `URLCache` and `Cache-Control: no-cache`); a silent check runs a few seconds after launch, again
+  when you open the app (activation, main window or menu-bar panel, at most once per 5 minutes) and
+  hourly while it stays running, and a tag newer than the copy you run pops up a floating **update
+  prompt** window with the release title, version detail, notes and asset size plus **Download and
+  Install**, **View Release** and **Later** (the same prompt appears from **Check for Updates** and
+  `--self-test-update`; a release dismissed with **Later** is not re-prompted until the app restarts
+  or you check manually). Failures
   say what happened (offline, rate-limited, no release published). **Download and Install** picks
   the disk image matching this Mac's architecture (`-arm64` or `-x86_64`), fetches it with progress
   and a **Cancel**, then `update.sh`

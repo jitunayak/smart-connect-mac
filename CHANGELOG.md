@@ -8,6 +8,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS app: automatic update checks now also run when the app is opened/activated (main window,
+  menu-bar panel or dock/Finder reopen) and hourly while it stays running, instead of only once
+  per process launch — a menu-bar copy started at login now discovers releases published later.
+  Automatic checks are throttled to once per 5 minutes; manual **Check for Updates** always runs,
+  and a release dismissed with **Later** is not re-prompted until restart.
+
 ## [2.2.0] - 2026-12-23
 
 ### Fixed
