@@ -47,7 +47,9 @@ The main window opens on **Home**, a bento dashboard with four glass cards:
 - **Gallery** — shows the newest photos as a thumbnail mosaic; click to expand the full gallery
   with All / Photos / Videos filters, preview, save, multi-select and drag-to-Finder.
 - **Send files** — click to expand the drop target and **Choose files…** picker (or drag files and
-  folders from Finder onto the drop target), plus the recently received files.
+  folders from Finder onto the drop target), plus the recently received files. Both the drop target
+  and the picker state the **256 MB** per-transfer limit; an over-limit selection stops before
+  sending and shows an orange **Transfer limit** card and banner saying how big it was.
 - **Notifications** — previews the latest alerts; click to expand the full notifications list with
   reply, Copy OTP and Open actions.
 
@@ -291,7 +293,9 @@ which apps it forwards.
    the dialer's detail line (caller ID) and a running timer, plus **Mute** (mutes the Mac's
    default input — real mic mute for a call routed through the Mac over Bluetooth HFP),
    **Speaker** (pushes the Mac's default output volume to maximum while on, restoring the
-   previous level when turned off) and **End** (Decline/Accept while ringing). Call notifications don't enter the
+   previous level when turned off) and **End** (Decline/Accept while ringing). If the phone
+   disconnects mid-call, the floating call card and menu-bar call pill disappear immediately
+   instead of leaving a stale in-progress call behind. Call notifications don't enter the
   WhatsApp-style "open the Mac app" rule. Clicking an action on any notification runs through the
   phone's app-stream invite answered **headlessly** (the same background-action behaviour the
   Linux host has: no window opens, the stream is released a beat after the intent fires).
@@ -1005,13 +1009,17 @@ phone connects to the advertised port over pinned TLS, fetches the streaming zip
 - **macOS:** click **Send** in the menu-bar panel's quick actions, open **Home → Send files** and
   drop files/folders onto the drop target (or press **Choose files…**), or right-click
   files/folders in Finder → **Share → Smart Connect**. The Share extension hands the selected paths
-  to the app via `smartconnect://send`, which calls the daemon's `send_files`.
+  to the app via `smartconnect://send`, which calls the daemon's `send_files`. Before calling the
+  daemon the app checks the selection and, if it is over the 256 MB (2,048-file) limit, refuses to
+  send and shows an orange **Transfer limit** warning card in **Home → Send files** plus a floating
+  banner naming the selected size; choosing fewer files or splitting the transfer clears it.
 - **Any platform / scripts:** use the [control socket](control-socket-api.md#send_files):
   `{"cmd":"send_files","paths":["/abs/path", …]}`. The reply carries `taskId`, `fileCount` and
   `totalBytes`; `files_sent` / `file_send_failed` arrive as service `-1` local events.
 - **Limits:** 256 MiB and 2,048 files per offer; symlinks are skipped; folders are flattened into
-  the archive with unique names. The server stops after the phone reports completion/failure or
-  after a 5-minute timeout.
+  the archive with unique names. Both the macOS preflight check and the daemon/fex server reject
+  larger selections with a message saying the selection is over the 256 MB transfer limit. The
+  server stops after the phone reports completion/failure or after a 5-minute timeout.
 - **Firewall:** the phone connects back to the PC on a random TCP port in `[50000, 59999]`, so
   allow that range in the PC's firewall.
 

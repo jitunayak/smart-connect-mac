@@ -24,6 +24,14 @@
   silently ignored it; no TCP/TLS/WebSocket connection arrived and every offer timed out after
   300 s. The advert now uses inner `cmd: 1`; with that, the phone connects within ~200 ms,
   requests `/download`, pulls the zip and reports `Complete`.
+- **256 MB transfer limit and preflight warning:** outgoing offers are capped at 256 MiB
+  (`fex::server::DEFAULT_MAX_BYTES`) and 2,048 files (`MAX_FILES`). The macOS app now mirrors that
+  cap in `TransferSelection.check` and refuses over-limit selections before calling the daemon,
+  showing an orange **Transfer limit** card in **Home → Send files** and a floating banner that
+  names the selected size. The drop target, **Choose files…** panel and menu-bar tile state the
+  256 MB limit up front. The daemon and fex server still enforce the same caps for scripts and
+  the Finder Share path, with one user-facing message (`selection is over the 256 MB transfer
+  limit (split it into smaller transfers)`) instead of exposing raw byte counts.
 
 ## How
 
@@ -54,7 +62,9 @@ Key files/functions:
   `fex/src/zip.rs` streaming Store zip writer/reader.
 - `src/control.rs`: `send_files`, `set_receive_dir`; `src/status.rs`: `receiveDir`, `recentFiles`;
   `src/proto.rs`: session log redaction of service 2 adverts and service 9 file lists.
-- `macapp/SmartConnectApp.swift`: `FileSender`, `ReceivedFilesBridge`, `ReceivedFileReveal`;
+- `macapp/SmartConnectApp.swift`: `TransferSelection` (macOS-side 256 MB / 2,048-file preflight
+  check mirroring `collect_outgoing_files`), `FileSender` (limit warning + banner), `SendFilesHomeView`
+  (inline **Transfer limit** card), `ReceivedFilesBridge`, `ReceivedFileReveal`;
   `macapp/SmartConnectShare.swift` + `ShareExtensionInfo.plist` / `ShareExtension.entitlements`.
 - Tests: loopback/mock fex server and client tests in `fex/`; offer/path/store tests in
   `src/file_transfer.rs`; handshake/control tests.
@@ -75,3 +85,9 @@ Key files/functions:
 - **Still open:** phone→PC receive/clipboard clips have not been observed end-to-end on a real
   phone (zip vs direct mode and clipboard advert shape remain unverified); service 24
   drag-and-drop is unused.
+- **Why preflight in the app too:** the daemon already rejects an over-limit selection, but by then
+  the user has picked the files and only gets a generic send-failed banner. A local scan before
+  `send_files` warns while the picker/Home tile is still in front of them, states the actual size
+  and the 256 MB cap, and avoids opening a fex listener for a transfer that cannot start. The scan
+  walks folders like the daemon (symlinks skipped, depth limit 16) and is quick enough for typical
+  selections; the daemon stays the authority, so scripts and other front-ends get the same cap.

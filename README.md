@@ -77,9 +77,9 @@ a CLI cannot do on macOS (pasteboard, Bluetooth LE, screen lock).
 <summary><h2>Install</h2></summary>
 
 1. Download the disk image for your Mac from the
-   [v2.1.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.1.0):
-   - **Apple Silicon (`arm64`)**: `SmartConnect-2.1.0-arm64.dmg`
-   - **Intel (`x86_64`)**: `SmartConnect-2.1.0-x86_64.dmg`
+   [v2.2.0 release](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.2.0):
+   - **Apple Silicon (`arm64`)**: `SmartConnect-2.2.0-arm64.dmg`
+   - **Intel (`x86_64`)**: `SmartConnect-2.2.0-x86_64.dmg`
 2. Open the disk image and drag **SmartConnect** into **Applications**.
 3. Launch it. It has no Dock icon by default and lives in the **menu bar** (click the Smart Connect
    menu-bar icon to open the panel, or *Open* to show the main window).
@@ -163,9 +163,9 @@ its protocol work with the Linux project, so details on each service live in the
 | Clipboard text, both ways | ✅ | Password-manager copies (concealed pasteboard types) are never sent to the phone. |
 | Clipboard images and files copied on the phone | 🟡 | The phone's file/image clip gets a service 9 `PULL`; the bytes arrive over fex. Images are cached and put on the Mac pasteboard, clipboard files are saved to the receive folder and put on the pasteboard as file URLs. Built and unit-tested; live phone check pending. |
 | Files sent from the phone | 🟡 | The phone's "send files" service 2 fex offer is pulled in the background and saved to the receive folder (default `~/Downloads/Smart Connect`), with a floating banner (**Show in Finder**) and a **Settings → Files from phone** folder picker and recent list. Built and unit-tested; live phone check pending. |
-| Sending files to the phone (Finder Share + quick panel) | ✅ | Menu-bar **Send** quick action (file/folder picker) and the **Smart Connect** Finder Share extension (`SmartConnectShare.appex`) hand selected items to the daemon's `send_files` command, which starts a TLS+WS+HTTP fex server and advertises a service 2 `FileExSendData` offer (`cmd: 1`). Verified live: the phone connects, pulls the zip and reports `Complete`. |
+| Sending files to the phone (Finder Share + quick panel) | ✅ | Menu-bar **Send** quick action (file/folder picker) and the **Smart Connect** Finder Share extension (`SmartConnectShare.appex`) hand selected items to the daemon's `send_files` command, which starts a TLS+WS+HTTP fex server and advertises a service 2 `FileExSendData` offer (`cmd: 1`). Transfers are capped at **256 MB / 2,048 files**; the macOS app preflights the selection and shows a **Transfer limit** warning card and banner (with the over-limit size) instead of sending. Verified live: the phone connects, pulls the zip and reports `Complete`. |
 | SMS (threads, conversation, send, mark read) | 🟡 | The **Messages** page lists conversations, shows received/sent bubbles, sends through the phone and opens (marks read) a thread. Messages and contact names are backed up locally to `sms-cache.json`, so the list loads immediately after a restart and stays browsable offline. |
-| Calling UI | 🟡 | Ringing / ongoing cards, Accept · Decline · Silence, and the menu-bar call pill. See [Calling](#calling). |
+| Calling UI | 🟡 | Ringing / ongoing cards, Accept · Decline · Silence, and the menu-bar call pill; both cards and pill drop immediately if the phone disconnects mid-call. See [Calling](#calling). |
 
 **Mirroring and app streaming**
 
@@ -263,7 +263,8 @@ Calls are presented iPhone-style:
 - once the call is picked up the card turns into an **ongoing call** bar with a live timer and a red
   **End** circle, and a **menu-bar call pill** appears (red when ringing, green with a running timer
   when in a call) whose popover carries the caller's name, the dialer's detail line, a timer, and
-  **Mute**, **Speaker** and **End** buttons.
+  **Mute**, **Speaker** and **End** buttons. If the phone disconnects, both the floating card and
+  the menu-bar pill are dismissed right away.
 
 Mute mutes the Mac's default input (a real mic mute for a Bluetooth-HFP-routed call); Speaker pushes
 the Mac's output volume to maximum while on and restores the previous level when off.

@@ -243,8 +243,11 @@ Prepares an outgoing fex server for the listed absolute file and folder paths (2
 limit, symlinks skipped) and advertises a service 2 `FileExSendData` offer (inner `cmd: 1`) to the
 connected phone. The server serves both `/download` (Store-only streaming zip, with `Range`
 support) and `/downloadFile` (direct per-file download), and stops after the phone reports
-completion/failure or after a 5-minute timeout. Verified live: the phone connects over pinned
-TLS, pulls the zip and reports `Complete`.
+completion/failure or after a 5-minute timeout. Selections over 256 MiB or 2,048 files are
+rejected before an offer is sent (`selection is over the 256 MB transfer limit` / `too many files
+in selection (limit 2048)`); the macOS app runs the same check locally and warns before calling
+the daemon. Verified live: the phone connects over pinned TLS, pulls the zip and reports
+`Complete`.
 
 ```
 → {"cmd":"send_files","paths":["/Users/you/Desktop/photo.jpg"]}

@@ -8,11 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-23
+
 ### Fixed
 
+- macOS app: if the phone disconnects mid-call, the floating **in-progress call card** and the menu-bar
+  call pill now drop immediately instead of staying on screen with a stale timer.
 - macOS app: the **floating call card** (incoming and ongoing) no longer shows hard black edges
   around its rounded corners, uses a clear border instead of green/secondary outlines, and uses
   native Liquid Glass on macOS 26+ (with the ultra-thin material fallback).
+
+### Added
+
+- **256 MB file-transfer limit warning:** the macOS app now checks outgoing selections against the
+  256 MB / 2,048-file cap before calling the daemon and, if over, stops the send and shows an
+  orange **Transfer limit** warning card in **Home → Send files** plus a banner naming the selected
+  size; the drop target, picker and menu-bar tile state the limit up front. The daemon and fex
+  server enforce the same cap with a clearer "selection is over the 256 MB transfer limit" message
+  and a unit test covering one byte over the limit.
 
 ### Changed
 

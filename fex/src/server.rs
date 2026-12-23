@@ -130,7 +130,8 @@ pub async fn prepare(
     }
     let total_bytes: u64 = files.iter().map(|f| f.size).sum();
     if total_bytes > DEFAULT_MAX_BYTES {
-        bail!("transfer size ({total_bytes} bytes) exceeds the {DEFAULT_MAX_BYTES}-byte limit");
+        let limit_mb = DEFAULT_MAX_BYTES / (1024 * 1024);
+        bail!("selection is over the {limit_mb} MB transfer limit (split it into smaller transfers)");
     }
 
     let task_id = format!("TASK{}", random_hex(8).to_ascii_uppercase());

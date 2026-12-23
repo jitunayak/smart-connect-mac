@@ -452,8 +452,9 @@ fn push_outgoing_file(
         bail!("too many files in selection (limit {})", server::MAX_FILES);
     }
     *total_bytes = total_bytes.saturating_add(size);
+    let limit_mb = server::DEFAULT_MAX_BYTES / (1024 * 1024);
     if *total_bytes > server::DEFAULT_MAX_BYTES {
-        bail!("selection exceeds the {} MiB transfer limit", server::DEFAULT_MAX_BYTES / (1024 * 1024));
+        bail!("selection is over the {limit_mb} MB transfer limit (split it into smaller transfers)");
     }
     let name = unique_archive_name(desired_name, used_names);
     let mime_type = server::guess_mime(path).to_owned();
@@ -854,6 +855,14 @@ mod tests {
         assert_eq!(folder[0].name, "a/photo.jpg");
         assert_eq!(folder[1].name, "a/sub/note.txt");
         assert!(collect_outgoing_files(&[PathBuf::from("relative.txt")]).is_err());
+
+        // One byte over the 256 MB transfer cap is rejected before a zip or offer is prepared.
+        let big = dir.join("big.bin");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(server::DEFAULT_MAX_BYTES + 1).unwrap();
+        drop(f);
+        let err = collect_outgoing_files(&[big]).unwrap_err();
+        assert!(format!("{err:#}").contains("256 MB"), "{err:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

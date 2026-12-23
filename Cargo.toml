@@ -1,6 +1,6 @@
 [package]
 name = "smartconnect-mac"
-version = "2.1.0"
+version = "2.2.0"
 edition = "2024"
 license = "MIT"
 description = "smartconnectd for macOS: unofficial peer for the Motorola Smart Connect phone app (pairing, sessions, notifications, clipboard, SMS, control socket)"

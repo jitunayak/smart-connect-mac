@@ -218,7 +218,10 @@ BLE peripheral.
 - **`files_sent` / `file_send_failed`:** a failure logs the reason and raises a **Couldn't send
   files** banner in the macOS app. Check the [send limits](usage.md#sending-files-to-the-phone)
   (256 MiB / 2,048 files per offer; symlinks skipped) and the `send_files` reply on the control
-  socket for `phone not connected` or `no files selected`.
+  socket for `phone not connected`, `no regular files found in the selection`, or `selection is
+  over the 256 MB transfer limit`. Selecting too much in the macOS app is caught before sending:
+  a **Transfer limit** warning card appears in **Home → Send files** and a banner names the
+  selected size — split the selection into smaller transfers.
 
 ## Notifications
 

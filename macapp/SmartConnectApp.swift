@@ -356,9 +356,11 @@ final class CallPanelController: NSObject {
     }
 
     func refresh() {
-        // Ringing wins a display: the incoming-call card is what the phone is doing right now.
-        guard let call = DaemonClient.shared.ringingCall
-                ?? DaemonClient.shared.ongoingCall else {
+        // The call banner only exists while the phone is connected: a dropped session has no
+        // live call to show, so hide the panel instead of leaving a stale in-progress card.
+        let daemon = DaemonClient.shared
+        guard daemon.status?.connected == true,
+              let call = daemon.ringingCall ?? daemon.ongoingCall else {
             dismiss()
             return
         }
@@ -630,6 +632,7 @@ final class CallMenuBarController: NSObject {
 
     private var currentMode: CallMode? {
         let daemon = DaemonClient.shared
+        guard daemon.status?.connected == true else { return nil }
         if daemon.ringingCall != nil { return .ringing }
         if daemon.ongoingCall != nil { return .ongoing }
         return nil
@@ -1009,6 +1012,17 @@ final class DaemonClient: ObservableObject {
         }
     }
 
+    /// The phone disconnected (or the daemon went away): drop the live call state so the floating
+    /// call banner, menu-bar call pill, Phone page card and menu panel don't keep showing an
+    /// in-progress call that can no longer be controlled or updated.
+    func clearCalls() {
+        if ringingCall != nil || ongoingCall != nil || ongoingCallSince != nil {
+            ringingCall = nil
+            ongoingCall = nil
+            ongoingCallSince = nil
+        }
+    }
+
     /// The notification no longer exists on the phone (dismissed there): keep it listed,
     /// but move it into the "Earlier" (already handled) section.
     func markHandled(key: String) {
@@ -1071,6 +1085,9 @@ final class DaemonClient: ObservableObject {
                         Task { @MainActor in
                             self.status = status
                             self.online = true
+                            if !status.connected {
+                                self.clearCalls()
+                            }
                             // The daemon only reports the phone's name while it is connected; keep
                             // the last one so the menu-bar card can still name a paired phone that
                             // is offline instead of calling it "No phone paired".
@@ -1082,7 +1099,10 @@ final class DaemonClient: ObservableObject {
                 }
                 close(fd)
             }
-            Task { @MainActor in self.online = false }
+            Task { @MainActor in
+                self.online = false
+                self.clearCalls()
+            }
             Thread.sleep(forTimeInterval: 2)
         }
     }
@@ -2385,17 +2405,79 @@ final class ReceivedFilesBridge {
     }
 }
 
+/// Outgoing fex transfer limits, enforced in the macOS UI before a send starts and again by the
+/// daemon/fex server (256 MiB / 2,048 files per offer). Mirrors `fex::server::DEFAULT_MAX_BYTES`
+/// and `MAX_FILES`, skipping symlinks and folders deeper than 16 levels like `collect_outgoing_files`.
+enum TransferSelection {
+    static let maxBytes: UInt64 = 256 * 1024 * 1024
+    static let maxFiles = 2048
+    static let maxLabel = "256 MB"
+
+    enum Check: Sendable {
+        case ok
+        case tooLarge(bytes: UInt64)
+        case tooManyFiles
+    }
+
+    private struct State {
+        var files = 0
+        var bytes: UInt64 = 0
+    }
+
+    nonisolated static func check(paths: [String]) -> Check {
+        let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey,
+                                         .isRegularFileKey, .fileSizeKey]
+        var state = State()
+        for path in paths {
+            scan(URL(fileURLWithPath: path), depth: 0, keys: keys, state: &state)
+            if state.files > maxFiles { return .tooManyFiles }
+        }
+        if state.files > maxFiles { return .tooManyFiles }
+        if state.bytes > maxBytes { return .tooLarge(bytes: state.bytes) }
+        return .ok
+    }
+
+    private static func scan(_ url: URL, depth: Int, keys: Set<URLResourceKey>,
+                             state: inout State) {
+        if state.files > maxFiles || depth > 16 { return }
+        guard let values = try? url.resourceValues(forKeys: keys) else { return }
+        if values.isSymbolicLink == true { return }
+        if values.isDirectory == true {
+            let children = (try? FileManager.default.contentsOfDirectory(
+                at: url, includingPropertiesForKeys: Array(keys), options: [])) ?? []
+            for child in children {
+                scan(child, depth: depth + 1, keys: keys, state: &state)
+                if state.files > maxFiles { return }
+            }
+            return
+        }
+        guard values.isRegularFile == true else { return }
+        state.files += 1
+        if let size = values.fileSize, size > 0 {
+            state.bytes += UInt64(size)
+        }
+    }
+
+    nonisolated static func formatted(_ bytes: UInt64) -> String {
+        let clamped = min(bytes, UInt64(Int64.max))
+        return ByteCountFormatter.string(fromByteCount: Int64(clamped), countStyle: .binary)
+    }
+}
+
 /// Sends files/folders from the Mac to the phone (via the daemon's `send_files` control command),
 /// driving both the menu-bar quick action picker and the Finder Share extension URL handoff.
 @MainActor
-final class FileSender {
+final class FileSender: ObservableObject {
     static let shared = FileSender()
+
+    /// Last preflight limit warning, shown inline in the Send files pane (and as a banner).
+    @Published var limitWarning: String?
 
     func pickAndSend() {
         let panel = NSOpenPanel()
         panel.title = "Send to Phone"
         panel.prompt = "Send"
-        panel.message = "Choose files or folders to send to your connected phone."
+        panel.message = "Choose files or folders to send to your connected phone. Up to \(TransferSelection.maxLabel) per transfer."
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
@@ -2411,6 +2493,24 @@ final class FileSender {
         let clean = paths.filter { !$0.isEmpty }
         guard !clean.isEmpty else { return }
         Task {
+            let check = await Task.detached(priority: .userInitiated) {
+                TransferSelection.check(paths: clean)
+            }.value
+            switch check {
+            case .tooLarge(let bytes):
+                let size = TransferSelection.formatted(bytes)
+                let message = "The selected files total \(size). Transfers are limited to \(TransferSelection.maxLabel) per transfer — choose fewer files or split the transfer."
+                limitWarning = message
+                showBanner(title: "Over 256 MB limit", body: message, sound: false)
+                return
+            case .tooManyFiles:
+                let message = "The selection has more than 2,048 files. Transfers are limited to 2,048 files per transfer — choose fewer files or split the transfer."
+                limitWarning = message
+                showBanner(title: "Too many files", body: message, sound: false)
+                return
+            case .ok:
+                limitWarning = nil
+            }
             // If launched cold from the Finder Share menu, wait briefly for the daemon/phone link.
             if DaemonClient.shared.status?.connected != true {
                 for _ in 0..<12 {
@@ -4226,9 +4326,10 @@ private struct HomeDashboard: View {
                     Text("Choose files or drag & drop")
                         .font(.callout.weight(.medium))
                         .lineLimit(1)
-                    Text("Offered over local Wi-Fi")
+                    Text("Offered over local Wi-Fi · up to 256 MB")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -4638,6 +4739,8 @@ private struct HomeExpandedPane: View {
 private struct SendFilesHomeView: View {
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _sender: ObservedObject<FileSender> = ObservedObject(wrappedValue: FileSender.shared)
+    private var sender: FileSender { _sender.wrappedValue }
     private var _targeted: State<Bool> = State(initialValue: false)
     private var targeted: Bool { _targeted.wrappedValue }
 
@@ -4667,6 +4770,12 @@ private struct SendFilesHomeView: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                    Label("Up to 256 MB per transfer", systemImage: "info.circle")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
                     Button {
                         FileSender.shared.pickAndSend()
                     } label: {
@@ -4686,6 +4795,33 @@ private struct SendFilesHomeView: View {
                     .foregroundStyle(targeted ? HomeTile.send.tint : Color.secondary.opacity(0.4)))
                 .onDrop(of: [UTType.fileURL], isTargeted: _targeted.projectedValue) { providers in
                     handleDrop(providers)
+                }
+
+                if let warning = sender.limitWarning {
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Transfer limit")
+                                .font(.callout.weight(.semibold))
+                            Text(warning)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Button("Dismiss") {
+                            FileSender.shared.limitWarning = nil
+                        }
+                        .controlSize(.small)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.orange.opacity(0.10)))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.30), lineWidth: 1))
                 }
 
                 if !recentFiles.isEmpty {
