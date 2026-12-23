@@ -19,13 +19,13 @@
   <a href="#documentation">Docs</a>
 </p>
 
-![Home with a connected phone, battery and Wi-Fi status, streaming shortcuts and four live tiles](docs/img/home.png)
+![Home with a connected phone, battery and Wi-Fi status, streaming shortcuts and four live tiles](docs/img/home.webp)
 
 **smart-connect-mac** is a native Swift menu-bar app. Your Mac appears as a Windows PC in
 Motorola’s Smart Connect app. Pair once with a QR code. You can keep the stock phone app without
 root access, developer options or additional software on the phone.
 
-*These previews use the v2.2.1 SwiftUI views with sample content and simulated glass effects.
+*Screenshots show v2.2.1 in dark mode with personal information blurred.
 The [development build](CHANGELOG.md#unreleased) also labels the Phone, Messages and Settings icons.*
 
 > This is an [unofficial project](#disclaimer), independent of Motorola and Lenovo.
@@ -77,28 +77,28 @@ and translucent material on earlier supported versions.
 
 | Gallery | Send files |
 | --- | --- |
-| ![Dark Gallery grid with photo and video filters and a Select All button](docs/img/gallery.png) | ![Send files drop area, transfer limit warning and recently received files](docs/img/send.png) |
+| ![Dark Gallery grid with photo and video filters and a Select All button](docs/img/gallery.webp) | ![Send files drop area with Choose files and the 256 MB transfer limit](docs/img/send.webp) |
 | Double-click to preview a photo. Use ⌘-click or Shift-click to select several items, then drag them into Finder. Full files download when Finder accepts the drop. | Drop files or folders onto the tile, or use **Share → Smart Connect** in Finder. Split transfers larger than **256 MB** or **2,048 files**. |
 
 ### Run apps and control your phone
 
 | App streaming | Phone |
 | --- | --- |
-| ![Searchable launcher grouped into Games, TV apps and Apps](docs/img/apps.png) | ![Phone status and incoming call controls above the screen mirroring and mobile desktop shortcuts](docs/img/phone.png) |
+| ![Searchable launcher grouped into Games, TV apps and Apps](docs/img/apps.webp) | ![Phone status with battery, Wi-Fi, Bluetooth and shortcuts for Mirror screen and Mobile desktop](docs/img/phone.webp) |
 | Search for an app and click its icon to open it in a separate Mac window. [Change the stream size](#streams) if an app works better in portrait. | Check battery and connection details, manage a [call](#calling) or choose **Mirror screen** to control the phone with your mouse and keyboard. |
 
 ### Read and reply
 
 | Notifications | Messages |
 | --- | --- |
-| ![Notification cards with app icons and inline actions](docs/img/notifications.png) | ![Dark Messages pane with a thread list, conversation and SMS composer](docs/img/messages.png) |
+| ![New and earlier notifications with Open and Clear handled controls](docs/img/notifications.webp) | ![Messages with unread counts and a prompt to choose a conversation](docs/img/messages.webp) |
 | Reply where the app supports it, [copy a one-time code](#copy-otp) or choose **Clear handled** to tidy the list. | Open a thread to mark it read and send an SMS through your phone. Cached conversations stay available offline. |
 
 ### Quick actions and preferences
 
 | Menu bar | Settings |
 | --- | --- |
-| <img src="docs/img/menu-bar.png" width="305" alt="Connected phone in the menu bar with six shortcuts, Webcam and Open Smart Connect"> | <img src="docs/img/settings.png" width="410" alt="Settings with launch at login, update checks, notification preferences and the receive folder"> |
+| <img src="docs/img/menu-bar.webp" width="222" alt="Connected phone in the menu bar with six shortcuts, Webcam and Open Smart Connect"> | <img src="docs/img/settings.webp" width="410" alt="Settings showing launch at login, version 2.2.1, update checks and notification preferences"> |
 | Jump straight to **Send**, **SMS** or **Alerts**. **Open Smart Connect** brings back the main window. | [Choose a theme](#settings), change where shared files land or check for a new release. |
 
 ## Feature status
@@ -218,7 +218,7 @@ It only uses an SMS code that matches the notification, falling back to the noti
 
 ### Calling
 
-<img src="docs/img/call.png" width="380" alt="Incoming call card with Decline and Accept controls">
+<img src="docs/img/call.webp" width="380" alt="Ongoing call card with elapsed time and the red End button">
 
 Use **Accept** or **Decline** on the floating card. **Silence** appears when the phone offers it.
 During a call, the card shows a timer and **End**. The menu-bar indicator changes from red to
