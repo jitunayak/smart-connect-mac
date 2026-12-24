@@ -11,7 +11,7 @@
 
 <p align="center">
   <a name="contents"></a>
-  <a href="#install"><strong>Download v2.2.1</strong></a> ·
+  <a href="#install"><strong>Download v2.3.0</strong></a> ·
   <a href="#connect">Pair your phone</a> ·
   <a href="#interface-tour">Interface tour</a> ·
   <a href="#feature-status">Feature status</a> ·
@@ -37,13 +37,13 @@ network. Both devices must be on the same subnet for discovery.
 
 ## Install
 
-Choose the [v2.2.1 disk image](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.2.1)
+Choose the [v2.3.0 disk image](https://github.com/jitunayak/smart-connect-mac/releases/tag/v2.3.0)
 that matches **Apple menu → About This Mac**.
 
 | Your Mac | Download |
 | --- | --- |
-| Apple silicon (M-series chip) | [SmartConnect-2.2.1-arm64.dmg](https://github.com/jitunayak/smart-connect-mac/releases/download/v2.2.1/SmartConnect-2.2.1-arm64.dmg) |
-| Intel processor | [SmartConnect-2.2.1-x86_64.dmg](https://github.com/jitunayak/smart-connect-mac/releases/download/v2.2.1/SmartConnect-2.2.1-x86_64.dmg) |
+| Apple silicon (M-series chip) | [SmartConnect-2.3.0-arm64.dmg](https://github.com/jitunayak/smart-connect-mac/releases/download/v2.3.0/SmartConnect-2.3.0-arm64.dmg) |
+| Intel processor | [SmartConnect-2.3.0-x86_64.dmg](https://github.com/jitunayak/smart-connect-mac/releases/download/v2.3.0/SmartConnect-2.3.0-x86_64.dmg) |
 
 1. Open the disk image and drag **SmartConnect** into **Applications**.
 2. Launch **SmartConnect** from Applications. Look for its icon in the menu bar. The Dock icon is off by default.
@@ -244,7 +244,7 @@ to maximum volume and restores the previous level when switched off.
 
 #### Updates
 
-**Check for Updates** requests the latest GitHub release immediately. Version 2.2.1 also checks
+**Check for Updates** requests the latest GitHub release immediately. Version 2.3.0 also checks
 shortly after launch, when the app becomes active or you open the window or menu-bar panel,
 and once an hour while running. Automatic checks are at least five minutes apart.
 
