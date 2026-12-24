@@ -614,6 +614,9 @@ where
     let mut local_clips = clipboard.subscribe();
     let mut to_phone = daemon.to_phone.subscribe();
     crate::gallery::on_session_started(daemon.clone());
+    // Enable Messages for a new PC and keep the local SMS cache fresh; this is also what makes
+    // the phone push `cmd 7` for incoming SMS so the daemon can raise notifications from them.
+    crate::sms::request_sync(daemon);
     // If the phone doesn't start the key exchange itself (it still believes it's paired, e.g. after
     // the user removed our tile), send EXCHANGE_KEY unprompted: the phone's handler is
     // insert-or-update, so this re-creates the tile and is harmless when it already exists.

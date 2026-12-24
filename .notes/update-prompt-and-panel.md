@@ -13,11 +13,13 @@
 - **Floating update prompt window:** when a newer release is found (launch check, manual check, or
   `--self-test-update`), `UpdatePromptController` presents a non-blocking `NSWindow` at the
   `.modalPanel` level, so it appears even when no main window is open and floats above the main
-  window. `UpdatePromptView` shows the release title, version detail, notes, asset size, and
-  **Download and Install** / **View Release** / **Later**. During download it shows progress and
-  **Cancel**; during install buttons are disabled and closing is refused; failures show the
-  message with **Try Again** / **View Release**. Closing cancels an in-flight download; the prompt
-  closes after install starts the replacement script.
+  window. `UpdatePromptView` shows the release title, version detail, the GitHub release notes
+  (`body` Markdown, scrollable and selectable), asset size, and **Download and Install** /
+  **View Release** / **Later**. During download it shows progress and **Cancel**; during install
+  buttons are disabled and closing is refused; failures show the message with **Try Again** /
+  **View Release**. Closing cancels an in-flight download; the prompt closes after install starts
+  the replacement script. Settings ✓ *Updates* also offers the release notes in a **Release notes**
+  disclosure when a newer release is available.
 - **Menu-bar quick-action icons:** the panel's DND / Mirror / Desktop / Send / SMS / Alerts
   buttons previously drew all enabled icons in `.secondary` ink on a 4 % primary circle, making
   them look disabled. Enabled icons now use primary ink with a stronger circle tint/border and
@@ -26,9 +28,10 @@
 
 ## How
 
-- `macapp/SmartConnectApp.swift`: `UpdateChecker` (request, parsing, semver comparison, launch /
-  open-triggered / hourly scheduling and 5-minute auto-check throttle), `UpdatePromptController`
-  (window lifecycle), `UpdatePromptView` (states), `AppDelegate.applicationDidBecomeActive`,
+- `macapp/SmartConnectApp.swift`: `UpdateChecker` (request, release `body` parsing, semver
+  comparison, launch / open-triggered / hourly scheduling and 5-minute auto-check throttle),
+  `UpdatePromptController` (window lifecycle), `UpdatePromptView` / `ReleaseNotesView` (states and
+  Markdown-lite notes rendering), `AppDelegate.applicationDidBecomeActive`,
   `applicationShouldHandleReopen`, `showMainWindow()` and `MenuContent.onAppear` calling
   `checkIfDue()`; `quickAction(...)` in `MenuContent` for the icon/background/label styles.
 - `macapp/build.sh`: bundles the Share extension and updates the app version metadata.

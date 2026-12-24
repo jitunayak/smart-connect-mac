@@ -195,6 +195,33 @@ pub struct SmsState {
     /// Set when the messages or names kept in the local backup changed.
     #[serde(skip)]
     dirty: bool,
+    /// Newly received live messages waiting for the collector to raise notifications.
+    #[serde(skip)]
+    new_inbound: Vec<Msg>,
+}
+
+/// Android package/label used for the synthetic notification raised for a new SMS/MMS (there is
+/// no notification frame from the phone for Messages when the app is not on its PC show-list).
+pub const NOTIFY_PKG: &str = "com.google.android.apps.messaging";
+pub const NOTIFY_APP: &str = "Messages";
+/// Synthetic notification keys start with this; [`reply_thread_from_key`] extracts the thread.
+pub const NOTIFY_KEY_PREFIX: &str = "sms|";
+
+/// Key of the notification raised for one message. It starts with `sms|` and ends with the
+/// thread key so a reply can be routed back through `sms_send` without extra state.
+pub fn notification_key(m: &Msg) -> String {
+    format!("{NOTIFY_KEY_PREFIX}{}|{}|{}", m.kind, m.id, m.thread())
+}
+
+/// Conversation thread key carried by a synthetic SMS notification key, if `key` is one.
+pub fn reply_thread_from_key(key: &str) -> Option<&str> {
+    let mut parts = key.splitn(4, '|');
+    if parts.next()? != "sms" {
+        return None;
+    }
+    parts.next()?;
+    parts.next()?;
+    parts.next().filter(|t| !t.is_empty())
 }
 
 /// File name and schema version of the local SMS backup (`<state dir>/sms-cache.json`).
@@ -247,7 +274,23 @@ impl SmsState {
                 self.dirty = true;
             }
             Some(cmd::MESSAGES_CHANGED) => {
-                self.upsert(kind_of(&data), bean_list(&data), false);
+                let kind = kind_of(&data);
+                let added = data.get("action").and_then(Value::as_i64) == Some(1);
+                let mut arrived: Vec<Msg> = Vec::new();
+                if added {
+                    for m in bean_list(&data).iter().filter_map(|b| Msg::parse(kind, b)) {
+                        let is_new = !self.messages.contains_key(&(kind, m.id))
+                            && !arrived.iter().any(|x| x.kind == m.kind && x.id == m.id);
+                        if is_new
+                            && m.message_type == MSG_RECEIVED
+                            && !m.body.trim().is_empty()
+                        {
+                            arrived.push(m);
+                        }
+                    }
+                }
+                self.upsert(kind, bean_list(&data), false);
+                self.new_inbound.extend(arrived);
                 self.dirty = true;
             }
             Some(cmd::MMS_PARTS) => {
@@ -286,6 +329,41 @@ impl SmsState {
             _ => {}
         }
         true
+    }
+
+    /// Drains live inbound messages recorded by the last [`Self::apply`], for the notification
+    /// pipeline. Full syncs (`cmd 11`/`29`) and sent messages never appear here.
+    pub fn take_new_inbound(&mut self) -> Vec<Msg> {
+        std::mem::take(&mut self.new_inbound)
+    }
+
+    /// Pending notification frame for one newly received message, shaped like a phone
+    /// notification on service 5 so every front-end (macOS banner, Linux desktop notification and
+    /// the recent-notifications list) shows it with the existing reply/OTP handling.
+    pub fn notification_frame(&self, m: &Msg) -> Value {
+        let thread = m.thread();
+        let title = self
+            .names
+            .get(&thread)
+            .filter(|n| !n.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| m.counterpart().to_owned());
+        json!({
+            "version": "1.0",
+            "key": notification_key(m),
+            "event": 0,
+            "type": 0,
+            "actions": [
+                { "action_id": 0, "action_name": "Reply", "remote_input": true }
+            ],
+            "data": {
+                "package_name": NOTIFY_PKG,
+                "apk_name": NOTIFY_APP,
+                "title": title,
+                "content": m.body,
+                "priority": 1,
+            }
+        })
     }
 
     fn upsert(&mut self, kind: i64, list: &[Value], replace: bool) {
@@ -380,6 +458,7 @@ impl SmsState {
     /// Replaces the in-memory messages and contact names with a loaded backup.
     fn apply_cache(&mut self, cache: CachedSms) {
         self.messages.clear();
+        self.new_inbound.clear();
         for m in cache.messages {
             self.messages.insert((m.kind, m.id), m);
         }
@@ -447,6 +526,13 @@ pub fn store() -> &'static Mutex<SmsState> {
 /// Set by a sync request while Messages isn't enabled yet: re-request once the phone says enabled.
 static PENDING_SYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A fresh request id for `cmd 4` (send SMS).
+pub fn next_request_id() -> i64 {
+    static NEXT_REQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    (std::process::id() as i64 % 1000) * 100_000
+        + NEXT_REQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Requests a full SMS sync (and contacts/SIM info), first telling the phone the PC is ready.
 pub fn request_sync(daemon: &Daemon) {
     let enabled = store().lock().unwrap().enabled();
@@ -481,13 +567,19 @@ pub fn spawn_collector(daemon: Arc<Daemon>) {
         loop {
             match rx.recv().await {
                 Ok((svc, data)) => {
-                    let (became_enabled, to_save) = {
+                    let (became_enabled, to_save, arrived) = {
                         let mut st = store().lock().unwrap();
                         let was = st.enabled();
                         let applied = st.apply(svc, &data);
                         let became_enabled = applied && !was && st.enabled();
                         let bytes = if applied { st.cache_bytes() } else { None };
-                        (became_enabled, bytes)
+                        let arrived: Vec<Value> = if applied {
+                            let msgs = st.take_new_inbound();
+                            msgs.iter().map(|m| st.notification_frame(m)).collect()
+                        } else {
+                            Vec::new()
+                        };
+                        (became_enabled, bytes, arrived)
                     };
                     if let Some(bytes) = to_save {
                         match write_cache(&cache_path, &bytes) {
@@ -497,6 +589,19 @@ pub fn spawn_collector(daemon: Arc<Daemon>) {
                     }
                     if became_enabled && PENDING_SYNC.swap(false, std::sync::atomic::Ordering::SeqCst) {
                         request_sync(&daemon);
+                    }
+                    // New inbound SMS/MMS: raise a normal notification (with the existing OTP
+                    // auto-copy + Copy OTP fallback and inline reply on the front-ends). DND
+                    // drops it before anything reaches the Notification Center or status list.
+                    for frame in arrived {
+                        if daemon.dnd() {
+                            continue;
+                        }
+                        let service = crate::notifications::SERVICE_NOTIFY;
+                        daemon.status.apply(service, &frame);
+                        if let Some(n) = daemon.notifier.get() {
+                            n.handle(service, &frame).await;
+                        }
                     }
                 }
                 Err(RecvError::Lagged(n)) => tracing::warn!(n, "sms: skipped phone frames"),
@@ -569,6 +674,40 @@ mod tests {
         assert!(st.enabled());
         // Unrelated frames are ignored.
         assert!(!st.apply(25, &json!({"cmd":1,"battery":50})));
+    }
+
+    #[test]
+    fn inbound_changes_raise_notification_frames() {
+        let mut st = SmsState::default();
+        // Historical syncs and contact updates never raise notifications.
+        st.apply(204, &json!({"ver":"5.0","cmd":29,"pId":110,"data":{"action":4,"type":1,"totalCount":1,"currentBatch":1,"totalBatches":1,
+            "messageBeanList":[bean(1,1,"+1 555 555 0123","x","old code 1111",1000,0)]}}));
+        assert!(st.take_new_inbound().is_empty());
+        st.apply(204, &json!({"ver":"5.0","cmd":2,"pId":110,"data":[{"id":5,"name":"Mum","phone":["+1 555-555-0123"]}]}));
+
+        // A live added inbound SMS becomes one notification frame with Reply + contact title.
+        let added = json!({"ver":"5.0","cmd":7,"pId":110,"data":{"action":1,"type":1,
+            "messageBeanList":[bean(2,1,"+1 555 555 0123","x","Your OTP is 123456",2000,0)]}});
+        assert!(st.apply(204, &added));
+        let msgs = st.take_new_inbound();
+        assert_eq!(msgs.len(), 1);
+        let frame = st.notification_frame(&msgs[0]);
+        assert_eq!(frame["key"], "sms|1|2|5555550123");
+        assert_eq!(frame["data"]["title"], "Mum");
+        assert_eq!(frame["data"]["content"], "Your OTP is 123456");
+        assert_eq!(frame["data"]["apk_name"], "Messages");
+        assert_eq!(frame["actions"][0]["remote_input"], true);
+        assert_eq!(reply_thread_from_key(frame["key"].as_str().unwrap()), Some("5555550123"));
+
+        // Repeated pushes, outgoing messages and updates don't notify again.
+        st.apply(204, &added);
+        assert!(st.take_new_inbound().is_empty());
+        st.apply(204, &json!({"ver":"5.0","cmd":7,"pId":110,"data":{"action":1,"type":1,
+            "messageBeanList":[bean(3,2,"5555550123","x","out",3000,1)]}}));
+        assert!(st.take_new_inbound().is_empty());
+        st.apply(204, &json!({"ver":"5.0","cmd":7,"pId":110,"data":{"action":3,"type":1,
+            "messageBeanList":[bean(4,1,"5555550123","x","edited",4000,0)]}}));
+        assert!(st.take_new_inbound().is_empty());
     }
 
     #[test]

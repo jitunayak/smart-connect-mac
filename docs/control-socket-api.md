@@ -424,7 +424,9 @@ Replies to a phone notification through the app's own reply action on the phone.
 | `text` | string, required, not blank | The reply text. Line breaks are allowed. |
 
 The daemon sends the reply on the service the notification came from (5 or 37, defaulting to 5 for
-unknown keys). Only notifications with `"replyable":true` can be answered.
+unknown keys). Only notifications with `"replyable":true` can be answered. Keys beginning with
+`sms|` are synthetic notifications raised from the Messages service (`sms|<kind>|<id>|<thread>`):
+a reply to one is sent as an SMS to that conversation through `sms_send` instead.
 
 ### `notif_mute`
 

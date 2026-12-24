@@ -38,17 +38,32 @@ enum Paths {
     /// and the panel) opens instantly even before the phone answers the fresh request.
     static let appsCache = cache.appendingPathComponent("apps-cache.json")
     /// Monochrome template of the real app mark (from `AppIconSource.png`) for the menu-bar
-    /// status item. Bundled as `MenuBarIcon.png` / `MenuBarIcon@2x.png`.
+    /// status item. Bundled as `MenuBarIcon.png` / `MenuBarIcon@2x.png`; both pixel
+    /// representations are added explicitly to one 18 pt image so Retina menu bars pick the
+    /// 36 px glyph instead of upscaling the 18 px bitmap.
     static let menuBarIcon: NSImage = {
-        let image = (NSImage(named: "MenuBarIcon")
-            ?? Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png")
-                .flatMap { NSImage(contentsOf: $0) }
-            ?? NSImage(systemSymbolName: "link", accessibilityDescription: "Smart Connect")
-            ?? NSImage())
+        let image = NSImage(size: NSSize(width: 18, height: 18))
+        if let base = Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png") {
+            addMenuBarRep(to: image, url: base, scale: 1)
+            addMenuBarRep(to: image,
+                          url: base.deletingLastPathComponent().appendingPathComponent("MenuBarIcon@2x.png"),
+                          scale: 2)
+        }
+        guard !image.representations.isEmpty else {
+            return NSImage(systemSymbolName: "link", accessibilityDescription: "Smart Connect") ?? NSImage()
+        }
         image.isTemplate = true
-        image.size = NSSize(width: 18, height: 18)
         return image
     }()
+
+    private static func addMenuBarRep(to image: NSImage, url: URL, scale: CGFloat) {
+        guard let data = try? Data(contentsOf: url),
+              let rep = NSBitmapImageRep(data: data),
+              rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return }
+        rep.size = NSSize(width: CGFloat(rep.pixelsWide) / scale,
+                          height: CGFloat(rep.pixelsHigh) / scale)
+        image.addRepresentation(rep)
+    }
 }
 
 // MARK: - UNIX socket line I/O
@@ -296,6 +311,69 @@ private struct CallCardView: View {
     }
 }
 
+/// Loads and cleans a caller photo. Phones often hand us a square JPEG whose transparent
+/// margin around the round contact photo became a black frame; trimming uniform black/transparent
+/// rows and columns before the circular mask removes that dark ring. Results are cached because
+/// the call banner and menu-bar popover rebuild their bodies while the timer ticks.
+private enum CallAvatarImage {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func load(path: String) -> NSImage? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let modified = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let bytes = attrs?[.size] as? Int ?? 0
+        let key = "\(path)|\(modified)|\(bytes)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let image = NSImage(contentsOfFile: path) else { return nil }
+        let cleaned = trimmedBorder(from: image) ?? image
+        cache.setObject(cleaned, forKey: key)
+        return cleaned
+    }
+
+    /// Trim rows/columns that are entirely near-black or transparent from the image edges. Only
+    /// trims a modest frame so a dark photo itself is never mistaken for a border.
+    private static func trimmedBorder(from image: NSImage) -> NSImage? {
+        var proposed = NSRect(origin: .zero, size: image.size)
+        guard let cg = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil),
+              cg.width > 1, cg.height > 1 else { return nil }
+        let w = cg.width, h = cg.height
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = ctx.data else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        func isBackground(x: Int, y: Int) -> Bool {
+            let i = (y * w + x) * 4
+            let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2]), a = Int(pixels[i + 3])
+            return a < 12 || (r < 24 && g < 24 && b < 24)
+        }
+        func rowIsBackground(_ y: Int) -> Bool {
+            for x in 0..<w where !isBackground(x: x, y: y) { return false }
+            return true
+        }
+        func colIsBackground(_ x: Int) -> Bool {
+            for y in 0..<h where !isBackground(x: x, y: y) { return false }
+            return true
+        }
+        var top = 0
+        while top < h && rowIsBackground(top) { top += 1 }
+        var bottom = 0
+        while bottom < h - top && rowIsBackground(h - 1 - bottom) { bottom += 1 }
+        var left = 0
+        while left < w && colIsBackground(left) { left += 1 }
+        var right = 0
+        while right < w - left && colIsBackground(w - 1 - right) { right += 1 }
+        let cw = w - left - right, ch = h - top - bottom
+        guard cw > 1, ch > 1, cw >= w / 4, ch >= h / 4,
+              left > 0 || right > 0 || top > 0 || bottom > 0,
+              let cropped = cg.cropping(to: CGRect(x: left, y: bottom, width: cw, height: ch))
+        else { return nil }
+        return NSImage(cgImage: cropped, size: NSSize(width: cw, height: ch))
+    }
+}
+
 /// Avatar circle for a call: the caller's photo when the daemon saved one (CallData's
 /// `person_icon` is the caller), else the app's launcher icon, else a person glyph — the
 /// caller tiles on iOS.
@@ -304,9 +382,7 @@ private struct CallAvatar: View {
     let size: CGFloat
 
     var body: some View {
-        let photo = note.picture.flatMap {
-            FileManager.default.fileExists(atPath: $0) ? NSImage(contentsOfFile: $0) : nil
-        }
+        let photo = note.picture.flatMap { CallAvatarImage.load(path: $0) }
         let appIcon = note.icon.flatMap {
             FileManager.default.fileExists(atPath: $0) ? NSImage(contentsOfFile: $0) : nil
         }
@@ -316,12 +392,14 @@ private struct CallAvatar: View {
             if let photo {
                 Image(nsImage: photo)
                     .resizable()
+                    .interpolation(.high)
                     .scaledToFill()
                     .frame(width: size, height: size)
                     .clipShape(Circle())
             } else if let appIcon {
                 Image(nsImage: appIcon)
                     .resizable()
+                    .interpolation(.high)
                     .frame(width: size * 0.62, height: size * 0.62)
                     .clipShape(RoundedRectangle(cornerRadius: size * 0.14, style: .continuous))
             } else {
@@ -344,7 +422,16 @@ final class CallPanelController: NSObject {
     private var panel: NSPanel?
     private var shownKey: String?
     private var lastShown: PhoneNotification?
+    /// A call the user hid with the card's dismiss button. It stays hidden until that call ends
+    /// or a new call starts; the menu-bar call pill still offers the call controls.
+    private var dismissedKey: String?
+    /// Target visibility (true while opening/open, false while closing/closed).
+    private var presented = false
+    private var isHiding = false
+    /// Guards the asynchronous close completion from hiding a panel that a new call re-opened.
+    private var transitionGeneration = 0
     private var timer: Timer?
+    private static let cardSize = NSSize(width: 404, height: 78)
 
     func start() {
         guard timer == nil else { return }
@@ -361,71 +448,142 @@ final class CallPanelController: NSObject {
         let daemon = DaemonClient.shared
         guard daemon.status?.connected == true,
               let call = daemon.ringingCall ?? daemon.ongoingCall else {
-            dismiss()
+            dismissedKey = nil
+            hidePanel(reason: "no ringing or ongoing call")
+            shownKey = nil
+            lastShown = nil
             return
         }
-        // Reinstall only on real changes (new key, or the same key's frame gained content), so
-        // the timer-driven tick does not churn the hosting view.
-        if shownKey == call.key && lastShown == call { return }
-        installAnyways(call: call)
+        if dismissedKey == call.key {
+            hidePanel(reason: "dismissed")
+            return
+        }
+        if dismissedKey != nil { dismissedKey = nil }
+        // The hosting view observes DaemonClient directly, so content changes (ringing ->
+        // ongoing, updated title/photo) flow through SwiftUI without reinstalling the view or
+        // replaying the open animation.
+        if shownKey == call.key && lastShown == call && presented { return }
+        if shownKey != call.key || lastShown != call {
+            shownKey = call.key
+            lastShown = call
+            NSLog("SmartConnect: call: call card shown for \(call.key) (\(CallUX.isRinging(call) ? "ringing" : "ongoing"))")
+        }
+        installAndShow()
     }
 
-    private func installAnyways(call: PhoneNotification) {
-        shownKey = call.key
-        lastShown = call
-        if panel == nil {
-            let frame = NSRect(x: 0, y: 0, width: 372, height: 78)
-            let p = NSPanel(contentRect: frame,
-                            styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
-            p.isOpaque = false
-            p.backgroundColor = .clear
-            p.hasShadow = true
-            p.level = .floating
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            p.isMovableByWindowBackground = true
-            p.isReleasedWhenClosed = false
-            panel = p
+    /// The card's ✕ button: hide the floating banner for the rest of this call. A new call (or
+    /// the call ending and starting again) shows it again.
+    func dismissCurrentCall() {
+        guard let call = DaemonClient.shared.ringingCall ?? DaemonClient.shared.ongoingCall else {
+            hidePanel(reason: "dismissed")
+            return
         }
-        let hosting = NSHostingView(rootView:
-            CallPanelContent()
+        dismissedKey = call.key
+        hidePanel(reason: "dismissed")
+    }
+
+    private func ensurePanel() {
+        guard panel == nil else { return }
+        let p = NSPanel(contentRect: NSRect(origin: .zero, size: Self.cardSize),
+                        styleMask: [.borderless, .nonactivatingPanel],
+                        backing: .buffered, defer: false)
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .floating
+        p.animationBehavior = .none
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.isMovableByWindowBackground = true
+        p.isReleasedWhenClosed = false
+        p.contentView = NSHostingView(rootView:
+            CallPanelContent(onDismiss: { [weak self] in self?.dismissCurrentCall() })
                 .environmentObject(DaemonClient.shared)
         )
-        panel?.contentView = hosting
-        placeAndShow()
-        NSLog("SmartConnect: call: call card shown for \(call.key) (\(CallUX.isRinging(call) ? "ringing" : "ongoing"))")
+        panel = p
     }
 
-    private func placeAndShow() {
+    private func installAndShow() {
+        ensurePanel()
         guard let panel else { return }
-        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        panel.setFrame(NSRect(x: screen.midX - panel.frame.width / 2,
-                              y: screen.maxY - panel.frame.height - 6,
-                              width: panel.frame.width, height: panel.frame.height),
-                       display: true)
-        panel.orderFront(nil)
+        let target = targetFrame(for: panel)
+        let alreadyOpen = presented && panel.isVisible && !isHiding && panel.alphaValue >= 0.99
+        if alreadyOpen && panel.frame == target { return }
+        transitionGeneration += 1
+        let generation = transitionGeneration
+        presented = true
+        isHiding = false
+        if !panel.isVisible {
+            panel.alphaValue = 0
+            panel.setFrame(target.offsetBy(dx: 0, dy: 12), display: false)
+            panel.orderFront(nil)
+        }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.24
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 1
+            panel.animator().setFrame(target, display: true)
+        } completionHandler: { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.transitionGeneration == generation, self.presented else { return }
+                self.isHiding = false
+            }
+        }
     }
 
-    private func dismiss() {
-        guard panel != nil else { return }
-        panel?.orderOut(nil)
-        panel = nil
-        shownKey = nil
-        lastShown = nil
-        NSLog("SmartConnect: call: call card hidden (no ringing or ongoing call)")
+    private func targetFrame(for panel: NSPanel) -> NSRect {
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let size = panel.frame.size
+        return NSRect(x: screen.midX - size.width / 2,
+                      y: screen.maxY - size.height - 6,
+                      width: size.width, height: size.height)
+    }
+
+    private func hidePanel(reason: String) {
+        guard let panel, (presented || panel.isVisible), !isHiding else { return }
+        let wasPresented = presented
+        presented = false
+        isHiding = true
+        transitionGeneration += 1
+        let generation = transitionGeneration
+        let target = targetFrame(for: panel)
+        let outgoing = target.offsetBy(dx: 0, dy: 12)
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            panel.animator().alphaValue = 0
+            panel.animator().setFrame(outgoing, display: true)
+        } completionHandler: { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.transitionGeneration == generation, !self.presented else { return }
+                self.isHiding = false
+                self.panel?.orderOut(nil)
+                self.panel?.alphaValue = 1
+                self.panel?.setFrame(target, display: false)
+            }
+        }
+        if wasPresented {
+            NSLog("SmartConnect: call: call card hidden (\(reason))")
+        }
     }
 }
 
 private struct CallPanelContent: View {
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
+    let onDismiss: () -> Void
 
     var body: some View {
-        if let ringing = daemon.ringingCall {
-            ringingCard(ringing)
-        } else if let call = daemon.ongoingCall {
-            ongoingCard(call)
+        Group {
+            if let ringing = daemon.ringingCall {
+                ringingCard(ringing)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if let call = daemon.ongoingCall {
+                ongoingCard(call)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
         }
+        .animation(.easeInOut(duration: 0.2), value: daemon.ringingCall != nil)
+        .animation(.easeInOut(duration: 0.2), value: daemon.ongoingCall != nil)
     }
 
     /// The iPhone incoming-call banner: avatar, name, and the red Decline / green Accept round
@@ -456,6 +614,7 @@ private struct CallPanelContent: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
             }
+            dismissButton
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
@@ -480,10 +639,26 @@ private struct CallPanelContent: View {
             }
             Spacer(minLength: 8)
             callButton(call, CallUX.first(call, "hang"), color: .red, icon: "phone.down.fill")
+            dismissButton
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
         .background(CallCardBackground())
+    }
+
+    /// Hide the floating call card for the rest of this call; the menu-bar pill stays available.
+    private var dismissButton: some View {
+        Button(action: onDismiss) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.primary.opacity(0.08)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Hide call banner")
+        .accessibilityLabel("Dismiss call banner")
     }
 
     /// The round phone button (nil action → no button; unknown dialer labels fall back in rows).
@@ -1216,12 +1391,24 @@ final class DaemonClient: ObservableObject {
     /// untouched.
     func openOnPhone(key: String, service: Int, app: String? = nil, pkg: String? = nil) {
         markHandled(key: key)
+        if let thread = Self.smsThread(from: key) {
+            NSLog("SmartConnect: notifications: opening Messages thread \(thread) for \(key)")
+            WindowActionBridge.shared.openMessages(thread: thread)
+            return
+        }
         if let url = MacAppCounterpart.macAppURL(app: app, pkg: pkg) {
             NSLog("SmartConnect: notifications: opening Mac app \(url.lastPathComponent) for \(pkg ?? app ?? key)")
             NSWorkspace.shared.open(url)
             return
         }
         send(service: service, data: ["cmd": 0, "event": 2, "key": key, "version": "1.0"])
+    }
+
+    /// Thread key carried by a synthetic SMS notification key (`sms|<kind>|<id>|<thread>`).
+    private static func smsThread(from key: String) -> String? {
+        let parts = key.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false)
+        guard parts.count == 4, parts[0] == "sms", !parts[3].isEmpty else { return nil }
+        return String(parts[3])
     }
 
     func runAction(key: String, service: Int, actionID: Int, mark: Bool = true) {
@@ -1263,6 +1450,8 @@ struct NotificationFrame: Codable {
     var picture: String?
     var actions: [NotificationAction]?
     var isCall: Bool?
+    /// Synthetic notification synthesized by the daemon from a new inbound SMS/MMS.
+    var isSMS: Bool?
 }
 
 /// One phone notification shown in a custom floating banner. Unlike UNUserNotificationCenter,
@@ -1963,8 +2152,10 @@ final class NotificationBridge: NSObject {
         }
         let app = frame.app ?? "Phone"
         // The same app open on the Mac makes mirrored phone notifications redundant noise
-        // (WhatsApp desktop already shows its own): drop these before any banner or list.
-        if MacAppCounterpart.counterpartRunning(app: frame.app, pkg: frame.pkg) {
+        // (WhatsApp desktop already shows its own): drop these before any banner or list. SMS
+        // notifications come from the phone's Messages service, not a mirrored app notification,
+        // so they always stay.
+        if frame.isSMS != true && MacAppCounterpart.counterpartRunning(app: frame.app, pkg: frame.pkg) {
             NSLog("SmartConnect: notifications: suppressing \(app) notification \(key) — its Mac app is open")
             DaemonClient.shared.markHandled(key: key)
             UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
@@ -2582,6 +2773,8 @@ final class WindowActionBridge: ObservableObject {
 
     /// Section the main window should show the next time it comes forward (nil = leave it).
     @Published var requestedSection: Int?
+    /// Conversation the Messages page should select (set when an SMS notification is opened).
+    @Published var requestedThread: String?
     /// Ask the main window's Phone page to present the pairing QR sheet.
     @Published var requestedPairing = false
 
@@ -2592,6 +2785,12 @@ final class WindowActionBridge: ObservableObject {
     func openSection(_ section: Int) {
         requestedSection = section
         openMain()
+    }
+
+    /// Open the Messages page on a specific conversation (a clicked SMS notification).
+    func openMessages(thread: String) {
+        requestedThread = thread
+        openSection(3)
     }
 
     /// Pair from the menu bar: generate the payload and make the window's Phone page show the QR.
@@ -2916,6 +3115,9 @@ struct SmartConnectApp: App {
                 .renderingMode(.template)
                 .opacity(daemon.status?.connected == true ? 1 : 0.55)
                 .accessibilityLabel("Smart Connect")
+                // SwiftUI's MenuBarExtra label defaults to a 1x snapshot; without this the
+                // 18 pt template is upscaled and looks pixelated on Retina displays.
+                .environment(\.displayScale, 2.0)
         }
         .menuBarExtraStyle(.window)
     }
@@ -4620,9 +4822,6 @@ private struct HomeHeader: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(!daemon.online)
         }
-        headerAction(icon: "iphone", label: "Phone", selected: false) {
-            WindowActionBridge.shared.openSection(1)
-        }
         headerAction(icon: "ellipsis.message", label: "Messages", selected: false) {
             WindowActionBridge.shared.openSection(3)
         }
@@ -5732,6 +5931,8 @@ struct MessagesView: View {
     let embedded: Bool
     private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
     private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _bridge: ObservedObject<WindowActionBridge> = ObservedObject(wrappedValue: WindowActionBridge.shared)
+    private var bridge: WindowActionBridge { _bridge.wrappedValue }
 
     init(embedded: Bool = false) {
         self.embedded = embedded
@@ -5795,7 +5996,11 @@ struct MessagesView: View {
             .frame(maxHeight: .infinity)
         }
         .padding(embedded ? 0 : 8)
-        .onAppear { Task { await refreshThreads(sync: true); await refreshThread(sync: false) } }
+        .onAppear {
+            consumeRequestedThread()
+            Task { await refreshThreads(sync: true); await refreshThread(sync: false) }
+        }
+        .onChange(of: bridge.requestedThread) { _ in consumeRequestedThread() }
         .onChange(of: daemon.status?.connected == true) { connected in
             guard connected else { return }
             Task { await refreshThreads(sync: true); await refreshThread(sync: false) }
@@ -6052,6 +6257,14 @@ struct MessagesView: View {
     }
 
     // MARK: actions
+
+    /// Select the conversation a clicked SMS notification asked for.
+    private func consumeRequestedThread() {
+        guard let thread = bridge.requestedThread else { return }
+        bridge.requestedThread = nil
+        _selected.wrappedValue = thread
+        Task { await refreshThread(sync: false) }
+    }
 
     private func refreshThreads(sync: Bool = false) async {
         let r = await requestJSON(["cmd": "sms_threads", "sync": sync])
@@ -7180,6 +7393,8 @@ final class UpdateChecker: ObservableObject {
         var url: String
         var published: String?
         var asset: Asset?
+        /// GitHub release body (Markdown), shown as release notes in the prompt and Settings.
+        var notes: String?
     }
 
     enum Phase: Equatable {
@@ -7370,6 +7585,7 @@ final class UpdateChecker: ObservableObject {
         var tag_name: String
         var html_url: String?
         var name: String?
+        var body: String?
         var published_at: String?
         var assets: [AssetPayload]?
     }
@@ -7429,7 +7645,8 @@ final class UpdateChecker: ObservableObject {
         }
         let p = try JSONDecoder().decode(Payload.self, from: data)
         return Release(tag: p.tag_name, name: p.name, url: p.html_url ?? releasePage,
-                       published: p.published_at, asset: asset(from: p.assets))
+                       published: p.published_at, asset: asset(from: p.assets),
+                       notes: p.body)
     }
 
     // MARK: install
@@ -7689,7 +7906,8 @@ final class UpdateChecker: ObservableObject {
             release = Release(tag: "v\(Self.version)+selftest", name: "Self-test image",
                               url: Self.releasePage, published: nil,
                               asset: Asset(url: dmg.absoluteString, name: dmg.lastPathComponent,
-                                           size: size))
+                                           size: size),
+                              notes: "Self-test image built from the running copy. Downloading and installing it exercises the in-place replacement and restart path without publishing a release.")
             phase = .available
             checkedAt = Date()
             install = .idle
@@ -7791,13 +8009,59 @@ final class UpdatePromptController: NSObject, NSWindowDelegate {
     }
 }
 
-/// Content of the update prompt window: release name, version comparison, disk-image size,
-/// download/install progress with Cancel, or the failure with Try Again / View Release.
+/// Renders a GitHub release body (Markdown) as in-app release notes. SwiftUI's inline
+/// AttributedString parser keeps **bold**, *italic*, `code` and links styled; block markers it
+/// leaves literal (heading hashes, list dashes) are normalised to readable text first.
+private struct ReleaseNotesView: View {
+    let notes: String
+
+    private var attributed: AttributedString {
+        let cleaned = notes.components(separatedBy: .newlines).map { raw -> String in
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            while line.hasPrefix("#") { line.removeFirst() }
+            if line.isEmpty { return "" }
+            if line.hasPrefix("- ") || line.hasPrefix("* ") {
+                return "• " + line.dropFirst(2)
+            }
+            return line
+        }.joined(separator: "\n")
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        return (try? AttributedString(markdown: cleaned, options: options))
+            ?? AttributedString(cleaned)
+    }
+
+    var body: some View {
+        ScrollView {
+            Text(attributed)
+                .font(.system(size: 12.5))
+                .foregroundStyle(.primary.opacity(0.85))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color.primary.opacity(0.045)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .strokeBorder(Color.primary.opacity(0.08)))
+    }
+}
+
+/// Content of the update prompt window: release name, version comparison, release notes,
+/// disk-image size, download/install progress with Cancel, or the failure with Try Again /
+/// View Release.
 struct UpdatePromptView: View {
     @ObservedObject private var updates = UpdateChecker.shared
 
     private var isDownloading: Bool { updates.install == .downloading }
     private var isInstalling: Bool { updates.install == .installing }
+
+    private var releaseNotes: String? {
+        guard let notes = updates.release?.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !notes.isEmpty else { return nil }
+        return notes
+    }
 
     private var title: String {
         guard let release = updates.release else { return "Update Available" }
@@ -7847,6 +8111,14 @@ struct UpdatePromptView: View {
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.tail)
+            }
+            if let notes = releaseNotes {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Release notes")
+                        .font(.headline)
+                    ReleaseNotesView(notes: notes)
+                        .frame(maxHeight: 150)
+                }
             }
             Text(message)
                 .font(.callout)
@@ -7899,7 +8171,7 @@ struct UpdatePromptView: View {
             }
         }
         .padding(22)
-        .frame(width: 500, height: 330, alignment: .topLeading)
+        .frame(width: 520, height: releaseNotes == nil ? 330 : 490, alignment: .topLeading)
     }
 
     private func openRelease() {
@@ -8066,6 +8338,15 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                }
+                if updates.available,
+                   let notes = updates.release?.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !notes.isEmpty {
+                    DisclosureGroup("Release notes") {
+                        ReleaseNotesView(notes: notes)
+                            .frame(height: 180)
+                    }
+                    .controlSize(.small)
                 }
                 if let step = updates.installStatus {
                     HStack(spacing: 8) {

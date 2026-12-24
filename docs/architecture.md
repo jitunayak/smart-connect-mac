@@ -129,6 +129,7 @@ receives, the loop:
    contents and the wallpaper redacted);
 2. publishes `(service, data)` on `from_phone`;
 3. folds it into `StatusHub` (battery, signal, wallpaper, unread count, recent notifications);
+   the SMS collector also turns live `cmd 7` inbound messages into synthetic notifications;
 4. handles the few services the daemon answers inline: 0 (hello, key exchange, the phone's
    "disconnecting" `cmd 6`), 9 (clipboard, including PULL for file/image clips), 5 and 37
    (notifications), plus two minimal acks (service 1 `cmd 31`, service 16 `cmd 14`) that keep the
@@ -148,7 +149,7 @@ flowchart LR
   IN --> FT["file_transfer<br/>(service 2 offers)"]
   FP --> W["watch clients<br/>(mirror, crosscontrol, display, …)"]
   FT -.->|"local events (service -1)"| W
-  FP --> SMS["SMS store<br/>(+ sms-cache.json)"]
+  FP --> SMS["SMS store<br/>(+ sms-cache.json)<br/>new inbound → notifications"]
   FP --> LK["PC lock"]
   FP --> HP["Hotspot"]
   FP --> CC["helper starters:<br/>Cross Control, display, webcam"]

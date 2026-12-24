@@ -26,7 +26,7 @@ Motorola’s Smart Connect app. Pair once with a QR code. You can keep the stock
 root access, developer options or additional software on the phone.
 
 *Screenshots show v2.2.1 in dark mode with personal information blurred.
-The [development build](CHANGELOG.md#unreleased) also labels the Phone, Messages and Settings icons.*
+The [development build](CHANGELOG.md#unreleased) also labels the Messages and Settings icons.*
 
 > This is an [unofficial project](#disclaimer), independent of Motorola and Lenovo.
 
@@ -69,9 +69,9 @@ If the Mac stays offline, check Local Network access and make sure your network 
 
 **Home** puts four live previews in one window. Click a tile to expand it, then click **Home**
 or press **Esc** to return. In a narrow window the tiles stack vertically.
-The header keeps **DND**, **Mirror** and **Desktop** within reach alongside **Phone**,
-**Messages** and **Settings**. The app uses Liquid Glass on macOS 26 and later
-and translucent material on earlier supported versions.
+The header keeps **DND**, **Mirror** and **Desktop** within reach alongside **Messages**
+and **Settings** (the Phone pane stays reachable through pairing). The app uses Liquid Glass on
+macOS 26 and later and translucent material on earlier supported versions.
 
 ### Move photos and files
 
@@ -126,7 +126,7 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 
 | Feature | Status | Notes |
 |---|---|---|
-| Bento Home dashboard | ✅ | The four [Home tiles](docs/usage.md#macos-app-home) show live previews and expand in place. Use the header for quick actions and the Phone, Messages and Settings panes. |
+| Bento Home dashboard | ✅ | The four [Home tiles](docs/usage.md#macos-app-home) show live previews and expand in place. Use the header for quick actions and the Messages and Settings panes. |
 | Liquid Glass interface | ✅ | Native SwiftUI `.glassEffect` and `GlassEffectContainer` on macOS 26 and newer, with `.ultraThinMaterial` fallback cards for the macOS 13 deployment target. |
 
 **Phone gallery**
@@ -149,8 +149,8 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 | Clipboard images and files copied on the phone | 🟡 | The Mac requests the clip over service 9 and receives it via file exchange. It caches images and saves files to the receive folder, placing the image or file URLs on the clipboard. Covered by unit tests. |
 | Files sent from the phone | 🟡 | The Mac downloads incoming offers in the background to `~/Downloads/Smart Connect` by default. Click **Show in Finder** on the banner or see **Settings → Files from phone**. Covered by unit tests. |
 | Sending files to the phone | ✅ | Use **Send files** on Home, **Send** in the panel or the Smart Connect Finder Share extension. The Mac checks the **256 MB / 2,048-file** limits before offering a transfer. The phone pulls the archive and reports completion. See [file exchange](docs/protocol/file-exchange.md). |
-| SMS (threads, conversation, send, mark read) | 🟡 | Opening a conversation marks it read. Messages and contact names are stored locally in `sms-cache.json` so you can browse them offline. |
-| Calling UI | 🟡 | The incoming card and menu-bar indicator disappear if the phone disconnects during a call. See [Calling](#calling) for audio and controls. |
+| SMS (threads, conversation, send, mark read) | 🟡 | Opening a conversation marks it read. New incoming SMS/MMS also arrive as notifications with inline **Reply** and **Copy OTP** for codes; sync starts automatically on connect. Messages and contact names are stored locally in `sms-cache.json` so you can browse them offline. |
+| Calling UI | 🟡 | Ringing / ongoing cards with a ✕ **Dismiss** button, Accept · Decline · Silence, and the menu-bar call pill; the banner animates smoothly and both cards and pill drop immediately if the phone disconnects mid-call. See [Calling](#calling) for audio and controls. |
 
 **Mirroring and app streaming**
 
@@ -221,8 +221,11 @@ It only uses an SMS code that matches the notification, falling back to the noti
 <img src="docs/img/call.webp" width="380" alt="Ongoing call card with elapsed time and the red End button">
 
 Use **Accept** or **Decline** on the floating card. **Silence** appears when the phone offers it.
-During a call, the card shows a timer and **End**. The menu-bar indicator changes from red to
-green and opens controls for **Mute**, **Speaker** and **End**. Both disappear if the phone disconnects.
+During a call, the card shows a timer and **End**. Both card states have a ✕ **Dismiss** button
+that hides the banner for the rest of that call (a new call shows it again), and the banner
+animates smoothly open and closed. The caller's round photo is cleaned of any black frame from
+the phone's square contact image. The menu-bar indicator changes from red to green and opens
+controls for **Mute**, **Speaker** and **End**. Both disappear if the phone disconnects.
 
 Call audio requires a separate **Bluetooth HFP** pairing. Smart Connect carries call state over
 the network. **Mute** affects the Mac’s default microphone. **Speaker** sets the Mac’s output
@@ -248,6 +251,9 @@ and once an hour while running. Automatic checks are at least five minutes apart
 - **Download and Install** selects the correct disk image for your Mac. You can cancel the download.
   The updater replaces the app and relaunches it, preserving settings and pairing. It asks for
   administrator access only if the installation folder requires it.
+- The update prompt shows the GitHub release notes for the new version as scrollable, selectable
+  text; when an update is available, Settings ✓ *Updates* also shows them in a **Release notes**
+  disclosure.
 - **View Release** opens the release notes and downloads in your browser.
 - **Later** dismisses that release until the next launch or manual check.
 

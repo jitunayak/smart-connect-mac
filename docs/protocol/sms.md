@@ -140,6 +140,15 @@ sequenceDiagram
   requests. Live status flags (`usable`, send results) stay in memory and refresh on connect.
 - Conversations are grouped by the other party's address: the last 10 digits for phone numbers (so
   local and international forms match), the lowercased text for alphanumeric senders.
+- On every verified session the daemon starts the SMS sync above, which also sends `cmd 18` when
+  Messages is not enabled for this PC yet. Incoming messages pushed live as `cmd 7` with
+  `action: 1` and `messageType: 1` become notifications (synthetic service-5-shaped frames keyed
+  `sms|<kind>|<id>|<thread>`, title = contact name or sender address, body = message text, with a
+  `remote_input` Reply action). Full `cmd 11`/`cmd 29` sync replies, sent messages and repeated
+  pushes do not raise notifications. The macOS app applies its normal OTP masking/auto-copy and
+  shows **Copy OTP** for code-bearing messages; the control `reply` command routes keys with the
+  `sms|` prefix back through `sms_send`. Do Not Disturb suppresses the notification, not the SMS
+  cache update.
 - `sms_send` sends `cmd 4` with a fresh `requestId`; results from `cmd 5`/`cmd 6` are kept for
   `sms_state`.
 

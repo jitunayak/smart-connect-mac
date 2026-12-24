@@ -225,6 +225,7 @@ impl Notifier {
             "picture": picture,
             "actions": actions,
             "isCall": is_call,
+            "isSMS": key.starts_with(crate::sms::NOTIFY_KEY_PREFIX),
         });
         self.shown.lock().unwrap().seen.insert(key.to_owned());
         self.shown_text.lock().unwrap().insert(key.to_owned(), (title.clone(), body.clone(), app.clone()));

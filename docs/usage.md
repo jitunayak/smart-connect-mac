@@ -55,16 +55,18 @@ The main window opens on **Home**, a bento dashboard with four glass cards:
 
 Clicking a tile expands it in place with a **Home** back button (or press **Esc**) to return to the
 grid. The header carries the phone name, status pills and, when connected, **DND / Mirror /
-Desktop** shortcuts; the **Connect** / **Pair phone…** button and the header's phone, Messages and
-Settings icons open those pages as in-place panes on the main screen. The Settings pane holds all
-the app preferences (updates, notifications, files, appearance, experimental and data controls).
-In narrow windows the tiles stack in a single scrollable column.
+Desktop** shortcuts; the **Connect** / **Pair phone…** button and the header's Messages and Settings
+icons open those panes in place on the main screen (the Phone pane opens for pairing/details via
+**Pair new phone…**). The Settings pane holds all the app preferences (updates, notifications,
+files, appearance, experimental and data controls). In narrow windows the tiles stack in a single
+scrollable column.
 
 The window uses Apple's **Liquid Glass** (`.glassEffect`) on macOS 26 and newer, with translucent
 material fallback cards on macOS 13–15. There is no sidebar: the bento Home and its header fill the
-window, and the *Phone*, *Messages*, *Gallery* and *Settings* panes open from the header icons,
-bento tiles or menu-bar rows and return with the **Home** back button. The *Phone* pane keeps the
-detailed connection info, pairing QR and stream controls.
+window, and the *Messages* and *Settings* panes open from the header icons, *Gallery* from its
+bento tile or menu-bar row, and the *Phone* pane from **Pair new phone…** / pairing; all return
+with the **Home** back button. The *Phone* pane keeps the detailed connection info, pairing QR and
+stream controls.
 
 ## Running the daemon
 
@@ -279,9 +281,12 @@ which apps it forwards.
   `SMARTCONNECT_BACKGROUND_ACTIONS=0` in the daemon's environment to get a window instead.
 - **Calls** (macOS app): a call notification (call style, e.g. the dialer) is presented in the
   **iPhone-calling style**: the caller's photo round avatar (the daemon saves CallData's
-  `person_icon`; launcher icon or a person glyph as fallback), the caller's name and an
-  *Incoming call* / *Ongoing call* status line, and the round red **Decline** and green **Accept**
-  phone circles side by side (a *Silence* link replaces iOS's banner options). A picked-up call —
+  `person_icon`, trimming any black frame from the phone's square photo; launcher icon or a
+  person glyph as fallback), the caller's name and an *Incoming call* / *Ongoing call* status
+  line, and the round red **Decline** and green **Accept** phone circles side by side (a
+  *Silence* link replaces iOS's banner options). The floating call banner has a ✕ **Dismiss**
+  button that hides it for the rest of that call (the menu-bar call pill still offers the call
+  controls); a new call shows it again. Opening and closing the banner animates smoothly. A picked-up call —
   from the phone or from the Mac — reshapes the same notification and turns the row into
   **Ongoing call** with a single red **End** circle; unknown dialer labels fall back to plain
   buttons as the phone sends them. The same card appears in the menu panel header and on the
@@ -347,10 +352,16 @@ the GTK app has no UI yet. Needs enabling on the phone (sent automatically on th
 **macOS app:** the main window's *Messages* page lists the phone's SMS conversations (contact name
 when the phone sent them, last message, unread counts), shows one conversation with received/sent
 bubbles, marks its messages read when you open it, refreshes from the local backup every few seconds
-while the phone is connected, and sends a reply from the text field. The daemon saves messages and
-contact names to `<state dir>/sms-cache.json` on every phone update and loads them at startup, so
-the list opens immediately after a restart and stays browsable while the phone is disconnected
-(sending is disabled offline). The Refresh button starts a phone sync; the periodic 5-second
+while the phone is connected, and sends a reply from the text field. **Incoming SMS/MMS also
+arrive as notifications:** a new live message raises a floating banner (and appears in the
+Notifications page and menu-bar panel) with the sender name or number, the message text, inline
+**Reply** and — when the message carries a one-time code — **Copy OTP** after the usual automatic
+code copy (digits hidden on screen). Full syncs of the last 10 days do not replay old messages as
+notifications, and Do Not Disturb suppresses them. SMS sync starts automatically when the phone
+connects (the first time enables Messages for this PC). The daemon saves messages and contact
+names to `<state dir>/sms-cache.json` on every phone update and loads it at startup, so the list
+opens immediately after a restart and stays browsable while the phone is disconnected (sending is
+disabled offline). The Refresh button starts a phone sync; the periodic 5-second
 refresh only reads the local cache, so it does not re-request every SMS from the phone. Opening the
 page also enables Messages for this PC (the phone may show an allow prompt). One-time codes are one
 tap away: the newest received OTP

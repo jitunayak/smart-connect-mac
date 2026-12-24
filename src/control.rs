@@ -155,6 +155,22 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
             if key.is_empty() || text.trim().is_empty() {
                 return json!({ "ok": false, "message": "empty reply" }).to_string();
             }
+            // Synthetic SMS notifications (key `sms|<kind>|<id>|<thread>`) are answered through
+            // the Messages service, not the phone's notification reply action.
+            if let Some(thread) = crate::sms::reply_thread_from_key(key) {
+                let to = {
+                    let st = crate::sms::store().lock().unwrap();
+                    st.thread(thread).last().map(|m| m.counterpart().to_owned())
+                }
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| thread.to_owned());
+                let req = crate::sms::next_request_id();
+                let _ = daemon.to_phone.send((
+                    crate::sms::SERVICE_MESSAGE,
+                    crate::sms::send_sms(req, &[to], text, -1),
+                ));
+                return json!({ "ok": true, "message": "reply sent" }).to_string();
+            }
             let svc = daemon.status.notification_service(key).unwrap_or(crate::notifications::SERVICE_NOTIFY);
             let _ = daemon.to_phone.send((svc, crate::notifications::reply_command(key, text)));
             json!({ "ok": true, "message": "reply sent" }).to_string()
@@ -255,8 +271,7 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
             if to.is_empty() || text.trim().is_empty() {
                 return json!({ "ok": false, "message": "sms_send needs number (or known thread) and text" }).to_string();
             }
-            static NEXT_REQ: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
-            let req = (std::process::id() as i64 % 1000) * 100_000 + NEXT_REQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let req = crate::sms::next_request_id();
             let _ = daemon.to_phone.send((crate::sms::SERVICE_MESSAGE, crate::sms::send_sms(req, &[to.clone()], text, -1)));
             json!({ "ok": true, "message": "sms handed to phone", "requestId": req, "to": to }).to_string()
         }

@@ -8,11 +8,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+### Added
+
+- macOS app: the floating **call banner** now has a ✕ **Dismiss** button (hides the banner for the
+  rest of that call while keeping the menu-bar call pill available) and animates smoothly when it
+  opens and closes.
+- macOS app: the **update prompt** (and Settings ✓ *Updates* when an update is available) now shows
+  the GitHub release notes for the release, rendered as scrollable, selectable text.
+- **Incoming SMS as notifications, with Copy OTP:** new inbound messages from the phone's Messages
+  service now appear as floating macOS banners, in the Notifications page and in the menu-bar
+  panel, with the sender/contact title, message body, inline **Reply** (sent through `sms_send`)
+  and the existing **Copy OTP** handling for one-time codes (digits masked, code auto-copied,
+  **Copy OTP** pill as fallback). SMS sync now starts automatically when the phone connects, which
+  also enables Messages for this PC; full history syncs, sent messages and repeats never notify,
+  and Do Not Disturb suppresses the notification while keeping the local SMS cache current.
+
 ### Changed
 
-- macOS app: the Home header's **Phone**, **Messages** and **Settings** buttons now use the same
-  circular icon-badge and caption style as **DND**, **Mirror** and **Desktop**, so every header
-  icon looks consistent.
+- macOS app: the caller's **profile avatar** in call cards no longer shows a black border from the
+  phone's square contact photo; uniform black/transparent margins are trimmed before the circular
+  mask.
+- macOS app: the Home header's **Messages** and **Settings** buttons use the same circular
+  icon-badge and caption style as **DND**, **Mirror** and **Desktop**, so every header icon looks
+  consistent; the redundant **Phone** header button was removed (the Phone pane stays reachable
+  through **Pair new phone…** / pairing).
+- macOS app: restored a crisp Retina menu-bar icon by loading both 18 px and 36 px template
+  representations and rendering the MenuBarExtra label at 2× display scale.
 
 ## [2.2.1] - 2026-12-23
 

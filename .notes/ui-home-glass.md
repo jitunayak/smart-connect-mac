@@ -13,9 +13,10 @@
     the recently received files.
   - Notifications: the newest 2–3 alerts with their real source icons.
 - The device header carries the phone name, status pills, **DND / Mirror / Desktop** shortcuts when
-  connected, and **Connect** / **Pair phone…** when not. Phone-details, Messages and Settings
-  buttons open those pages as in-place panes on the main screen; all header actions (DND, Mirror,
-  Desktop, Phone, Messages, Settings) share the same circular icon-badge + caption style.
+  connected, and **Connect** / **Pair phone…** when not. Messages and Settings
+  buttons open those panes in place on the main screen; all header actions (DND, Mirror, Desktop,
+  Messages, Settings) share the same circular icon-badge + caption style. The Phone pane stays
+  reachable through **Pair new phone…** / pairing, but has no permanent header button.
 - There is no sidebar/rail: the bento Home fills the window. **Phone**, **Messages**, **Gallery**
   and **Settings** are panes with a **Home** back button; Settings is ported into the main window.
 - The UI uses Apple's native Liquid Glass on macOS 26+: `glassEffect(.regular.interactive(), in:)`
@@ -43,9 +44,10 @@
     `SettingsView(embedded:)`.
   - `SendFilesHomeView` — `onDrop(of: [.fileURL])` collects dropped file URLs and calls
     `FileSender.shared.send(paths:)`; **Choose files…** calls `FileSender.shared.pickAndSend()`.
-  - `HomeHeader` — device strip, stream actions, Phone / Messages / Settings buttons all rendered
+  - `HomeHeader` — device strip, stream actions, Messages / Settings buttons all rendered
   through the shared `headerAction(icon:label:selected:action:)` badge so the header stays visually
-  uniform.
+  uniform. The redundant Phone button was removed from the header; the Phone pane remains for
+  pairing/details (`.section(.phone)`).
 - `GalleryView`, `NotificationsView`, `MessagesView` and `SettingsView` carry an `embedded`
   initializer flag so the expanded pane provides the title and padding; `MessagesView` and
   `SettingsView` hide their background/inset when embedded.
@@ -61,7 +63,7 @@ stateDiagram-v2
     Home --> Gallery: tap Gallery tile
     Home --> Send: tap Send files tile
     Home --> Notifications: tap Notifications tile
-    Home --> Phone: header phone button / menu bar
+    Home --> Phone: Pair new phone / menu bar
     Home --> Messages: header Messages button
     Home --> Settings: header gear / menu bar Settings row
     Apps --> Home: Home button / Esc
@@ -88,7 +90,7 @@ stateDiagram-v2
   UI stays consistent.
 - Removing the 232 px rail frees enough width that the two-column bento fits at the 640 px minimum
   window width; the 520 pt threshold still stacks tiles if a narrower container ever occurs, and
-  `ViewThatFits` handles the header. The header keeps Phone / Messages / Settings reachable and
-  the menu-bar rows map onto the same panes, so no feature lost its entry point.
+  `ViewThatFits` handles the header. The header keeps Messages / Settings reachable while the
+  menu-bar rows and pairing path cover Phone and Gallery, so no feature lost its entry point.
 - Drag-and-drop on the Send files tile uses file-URL `NSItemProvider`s and the existing
   `FileSender` pipeline, so no new protocol or daemon command was needed.
