@@ -6857,8 +6857,19 @@ func sanitizeGalleryFileName(_ raw: String, fallback: String) -> String {
 
 @MainActor
 final class GallerySelectionModel: ObservableObject {
+    private struct WeakCellView {
+        weak var view: GalleryDragSourceView?
+    }
+
     @Published var ids: Set<String> = []
     var anchor: String?
+
+    private var cellViews: [String: WeakCellView] = [:]
+    private var marqueeBaseSelection: Set<String> = []
+    private var marqueeShouldSelect = true
+    private var marqueeCellRects: [String: NSRect] = [:]
+    private var pendingCommandPreSelection: Set<String>?
+    private var pendingCommandShouldSelect = true
 
     func setSingle(_ id: String) {
         ids = [id]
@@ -6878,6 +6889,82 @@ final class GallerySelectionModel: ObservableObject {
     func retain(_ valid: Set<String>) {
         ids.formIntersection(valid)
         if let anchor, !valid.contains(anchor) { self.anchor = nil }
+    }
+
+    func registerCellView(_ view: GalleryDragSourceView, for id: String) {
+        cellViews[id] = WeakCellView(view: view)
+    }
+
+    func unregisterCellView(_ view: GalleryDragSourceView, for id: String) {
+        if cellViews[id]?.view === view {
+            cellViews.removeValue(forKey: id)
+        }
+    }
+
+    /// Snapshot the selection right before a ⌘-click toggles `id`, so if the user transitions into
+    /// a ⌘-drag marquee we can smoothly add or remove intersected items relative to the pre-click state.
+    func recordCommandMouseDown(for id: String) {
+        pendingCommandPreSelection = ids
+        pendingCommandShouldSelect = !ids.contains(id)
+    }
+
+    func beginMarqueeSelection(anchorId: String, in docView: NSView) {
+        marqueeBaseSelection = pendingCommandPreSelection ?? ids
+        marqueeShouldSelect = pendingCommandShouldSelect
+        pendingCommandPreSelection = nil
+        marqueeCellRects.removeAll()
+        anchor = anchorId
+        captureVisibleCellRects(in: docView)
+    }
+
+    func updateMarqueeSelection(rect marqueeRect: NSRect, in docView: NSView) {
+        captureVisibleCellRects(in: docView)
+        var hitIds = Set<String>()
+        for (id, cellRect) in marqueeCellRects where cellRect.intersects(marqueeRect) {
+            hitIds.insert(id)
+        }
+        let next = marqueeShouldSelect
+            ? marqueeBaseSelection.union(hitIds)
+            : marqueeBaseSelection.subtracting(hitIds)
+        if ids != next {
+            ids = next
+        }
+    }
+
+    func endMarqueeSelection() {
+        pendingCommandPreSelection = nil
+        marqueeCellRects.removeAll()
+    }
+
+    private func captureVisibleCellRects(in docView: NSView) {
+        var staleIds: [String] = []
+        for (id, ref) in cellViews {
+            guard let view = ref.view else {
+                staleIds.append(id)
+                continue
+            }
+            guard view.window != nil, view.isDescendant(of: docView) else { continue }
+            marqueeCellRects[id] = view.convert(view.bounds, to: docView)
+        }
+        for id in staleIds {
+            cellViews.removeValue(forKey: id)
+        }
+    }
+}
+
+private final class GalleryMarqueeOverlayView: NSView {
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        guard rect.width > 0, rect.height > 0 else { return }
+        let path = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
+        NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+        path.fill()
+        NSColor.controlAccentColor.withAlphaComponent(0.85).setStroke()
+        path.lineWidth = 1
+        path.stroke()
     }
 }
 
@@ -6917,60 +7004,100 @@ final class GalleryFilePromiseDelegate: NSObject, NSFilePromiseProviderDelegate 
     }
 }
 
-/// Per-cell AppKit hit area: turns clicks into selection actions (plain, ⌘, Shift, double-click)
-/// and starts a multi-item `NSDraggingSession` of file promises for Finder.
+/// Per-cell AppKit hit area: turns clicks into selection actions (plain, ⌘, Shift, double-click),
+/// supports ⌘-drag marquee selection, and starts a multi-item `NSDraggingSession` of file promises for Finder.
 final class GalleryDragSourceView: NSView, NSDraggingSource {
     private var item: GalleryItem?
     private var isSelected = false
     private var thumbPath: String?
+    private weak var selection: GallerySelectionModel?
     private var onClick: ((String, NSEvent.ModifierFlags, Int) -> Bool)?
     private var onDoubleClick: ((String) -> Void)?
     private var onCollapse: ((String) -> Void)?
     private var dragItems: ((String) -> [GalleryItem])?
     private var mouseDownEvent: NSEvent?
     private var didStartDrag = false
+    private var didStartMarquee = false
     private var pendingCollapse = false
+    private var marqueeStartDocPoint: NSPoint = .zero
+    private weak var marqueeScrollView: NSScrollView?
+    private weak var marqueeDocumentView: NSView?
+    private var marqueeOverlay: GalleryMarqueeOverlayView?
     private var promiseDelegates: [GalleryFilePromiseDelegate] = []
 
     override var isOpaque: Bool { false }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    deinit {
+        marqueeOverlay?.removeFromSuperview()
+    }
+
     func configure(item: GalleryItem,
                    isSelected: Bool,
                    thumbPath: String?,
+                   selection: GallerySelectionModel,
                    onClick: @escaping (String, NSEvent.ModifierFlags, Int) -> Bool,
                    onDoubleClick: @escaping (String) -> Void,
                    onCollapse: @escaping (String) -> Void,
                    dragItems: @escaping (String) -> [GalleryItem]) {
+        if let oldId = self.item?.id, oldId != item.id {
+            self.selection?.unregisterCellView(self, for: oldId)
+        }
         self.item = item
         self.isSelected = isSelected
         self.thumbPath = thumbPath
+        self.selection = selection
         self.onClick = onClick
         self.onDoubleClick = onDoubleClick
         self.onCollapse = onCollapse
         self.dragItems = dragItems
+        selection.registerCellView(self, for: item.id)
         toolTip = item.name
+    }
+
+    func detachFromSelection() {
+        if let id = item?.id {
+            selection?.unregisterCellView(self, for: id)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         guard let item else { return }
         mouseDownEvent = event
         didStartDrag = false
+        didStartMarquee = false
         pendingCollapse = false
         let mods = event.modifierFlags.intersection([.command, .shift])
         if event.clickCount >= 2 {
             _ = onClick?(item.id, [], 2)
             return
         }
+        if mods.contains(.command) && !mods.contains(.shift) {
+            selection?.recordCommandMouseDown(for: item.id)
+        }
         pendingCollapse = onClick?(item.id, mods, 1) ?? false
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !didStartDrag, let down = mouseDownEvent, let item else { return }
+        guard let down = mouseDownEvent, let item else { return }
+        let downMods = down.modifierFlags.intersection([.command, .shift])
+
+        if didStartMarquee {
+            updateMarquee(with: event)
+            return
+        }
+        guard !didStartDrag else { return }
+
         let dx = event.locationInWindow.x - down.locationInWindow.x
         let dy = event.locationInWindow.y - down.locationInWindow.y
         guard dx * dx + dy * dy >= 16 else { return }
+
+        if downMods.contains(.command) && !downMods.contains(.shift) {
+            startMarquee(downEvent: down, currentEvent: event, anchorId: item.id)
+            return
+        }
+
         didStartDrag = true
         pendingCollapse = false
         let items = dragItems?(item.id) ?? [item]
@@ -6979,18 +7106,63 @@ final class GalleryDragSourceView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer {
-            mouseDownEvent = nil
-            didStartDrag = false
-            pendingCollapse = false
-        }
+        let wasMarquee = didStartMarquee
+        let wasDrag = didStartDrag
+        let shouldCollapse = pendingCollapse
+        endMarquee()
+        mouseDownEvent = nil
+        didStartDrag = false
+        didStartMarquee = false
+        pendingCollapse = false
+
         guard let item else { return }
-        if didStartDrag { return }
+        if wasDrag || wasMarquee { return }
         if event.clickCount >= 2 {
             onDoubleClick?(item.id)
-        } else if pendingCollapse {
+        } else if shouldCollapse {
             onCollapse?(item.id)
         }
+    }
+
+    private func startMarquee(downEvent: NSEvent, currentEvent: NSEvent, anchorId: String) {
+        guard let scrollView = enclosingScrollView, let docView = scrollView.documentView else { return }
+        didStartMarquee = true
+        pendingCollapse = false
+        marqueeScrollView = scrollView
+        marqueeDocumentView = docView
+        marqueeStartDocPoint = docView.convert(downEvent.locationInWindow, from: nil)
+
+        let overlay = GalleryMarqueeOverlayView(frame: .zero)
+        scrollView.addSubview(overlay)
+        marqueeOverlay = overlay
+
+        selection?.beginMarqueeSelection(anchorId: anchorId, in: docView)
+        updateMarquee(with: currentEvent)
+    }
+
+    private func updateMarquee(with event: NSEvent) {
+        guard let scrollView = marqueeScrollView, let docView = marqueeDocumentView else { return }
+        docView.autoscroll(with: event)
+        let currentDocPoint = docView.convert(event.locationInWindow, from: nil)
+        let docRect = NSRect(
+            x: min(marqueeStartDocPoint.x, currentDocPoint.x),
+            y: min(marqueeStartDocPoint.y, currentDocPoint.y),
+            width: abs(currentDocPoint.x - marqueeStartDocPoint.x),
+            height: abs(currentDocPoint.y - marqueeStartDocPoint.y)
+        )
+        let inScroll = scrollView.convert(docRect, from: docView)
+        let visible = inScroll.intersection(scrollView.contentView.frame)
+        marqueeOverlay?.frame = visible.isNull ? .zero : visible
+        marqueeOverlay?.needsDisplay = true
+        selection?.updateMarqueeSelection(rect: docRect, in: docView)
+    }
+
+    private func endMarquee() {
+        marqueeOverlay?.removeFromSuperview()
+        marqueeOverlay = nil
+        marqueeScrollView = nil
+        marqueeDocumentView = nil
+        selection?.endMarqueeSelection()
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -7061,6 +7233,7 @@ private struct GalleryCellInteraction: NSViewRepresentable {
     let item: GalleryItem
     let isSelected: Bool
     let thumbPath: String?
+    let selection: GallerySelectionModel
     let onClick: (String, NSEvent.ModifierFlags, Int) -> Bool
     let onDoubleClick: (String) -> Void
     let onCollapse: (String) -> Void
@@ -7072,8 +7245,13 @@ private struct GalleryCellInteraction: NSViewRepresentable {
 
     func updateNSView(_ view: GalleryDragSourceView, context: Context) {
         view.configure(item: item, isSelected: isSelected, thumbPath: thumbPath,
+                       selection: selection,
                        onClick: onClick, onDoubleClick: onDoubleClick,
                        onCollapse: onCollapse, dragItems: dragItems)
+    }
+
+    static func dismantleNSView(_ view: GalleryDragSourceView, coordinator: ()) {
+        view.detachFromSelection()
     }
 }
 
@@ -7218,6 +7396,7 @@ struct GalleryView: View {
                                         item: item,
                                         isSelected: isSelected,
                                         thumbPath: store.thumbPaths[item.id],
+                                        selection: selection,
                                         onClick: { id, mods, count in
                                             handleCellClick(id, mods, count)
                                         },
@@ -7270,7 +7449,7 @@ struct GalleryView: View {
     private var selectionRow: some View {
         HStack(spacing: 10) {
             if selection.ids.isEmpty {
-                Text("Click to select · ⌘-click or Shift-click for more · double-click to preview · drag to Finder")
+                Text("Click to select · ⌘-click, ⌘-drag, or Shift-click for more · double-click to preview · drag to Finder")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
