@@ -43,6 +43,12 @@ A notification reaches a PC only if all of these hold (OBSERVED, phone app):
 The phone tells the PC when sync is off: in its service 25 status, bit 16 of `cap["5"]` means
 "notifications will not be sent to this PC" (OBSERVED).
 
+**PC-side per-app filtering:** the daemon's `notif_mute` list
+([control socket](control-socket-api.md#notif_mute)) silences selected apps locally and is saved
+in `notif-mute.json`. It sends nothing to the phone, so the phone keeps pushing those apps until
+they are removed from its show list in the phone's Smart Connect settings. Service 5 `cmd 1`
+(block app) is one-way and persistent, so the desktop front-ends do not send it automatically.
+
 ## Phone to PC: the notification event
 
 The envelope has `serviceId` and `srcServiceId` 5 (or 37). The payload has no `cmd`: it is the

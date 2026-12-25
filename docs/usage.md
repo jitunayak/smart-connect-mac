@@ -28,7 +28,7 @@ Status keys used on this page, the same as in the [README](../README.md#feature-
 
 | Front-end | What it can do |
 |---|---|
-| Smart Connect.app (macOS) | Native SwiftUI menu-bar app (no Dock icon by default). The menu-bar panel has the device card, quick actions and status rows; the main window is a single-screen Liquid Glass bento **Home** with in-place panes for Phone, Messages and Settings. See [macOS app Home](#macos-app-home). |
+| Smart Connect.app (macOS) | Native SwiftUI menu-bar app (no Dock icon by default). The menu-bar panel has the device card with the phone's wallpaper thumbnail, quick actions and status rows; the main window is a single-screen Liquid Glass bento **Home** with in-place panes for Phone, Messages and Settings. See [macOS app Home](#macos-app-home). |
 | The Smart Connect app on the phone | Pair (scan the QR), Connect, Disconnect, and the tiles on the PC's device page (App streaming, Cross Control, PC lock, Hotspot, Webcam). Starting the PC's screen on the phone. |
 | GTK app (`smartconnect-gui`, **Smart Connect** in the app launcher) | A header **device menu** (left of the title) shows the connected device and holds *Pair new phone…*, *Preferences* (the *Start at login* switch) and *Connect/Disconnect*. A view switcher has five pages. *Phone*: a phone card (wallpaper, name, an inline battery / Wi-Fi / mobile / Bluetooth row, and **Mirror screen**), an unread-messages shortcut, and a Cross Control switch with an edge picker. While the phone is away the card keeps showing the last connected phone (dimmed last-known values, "last connected …") with a **Connect** button; with no phone paired it offers **Pair a phone**. If the Smart Connect service isn't running, the window says so, shows the last phone, and has a **Start service** button. *Apps*: a search box, Recent chips and an icon grid to stream single phone apps. *Display*: the phone as a second monitor or a copy of your screen (Layout / Experimental / Advanced groups). *Files*: mount the phone's storage, quick-folder shortcuts, and storage settings. *Notifications*: notifications grouped under *Today* with reply boxes, a ⋯ menu (*Open on phone*, *Dismiss*, *Mute app*) and per-app mute. Pairing opens in a dialog. In a narrow window the page switcher moves to the bottom. It also puts a [tray icon](#tray-icon-and-background-running) in the system tray and starts the daemon when you open it. |
 | Noctalia plugin | Bar pill with battery level. Panel with the phone card (wallpaper, battery, signal, unread count), Connect/Disconnect, the pairing QR, Mirror screen, Cross Control with an edge selector, Phone as display with an Extend/Duplicate switch, a Phone files tile (mount, open, unmount), and recent notifications with reply boxes and mute buttons. Settings for the display, the phone files and the muted apps. An [IPC target](#noctalia-ipc) for keybindings. |
@@ -54,10 +54,12 @@ The main window opens on **Home**, a bento dashboard with four glass cards:
   reply, Copy OTP and Open actions.
 
 Clicking a tile expands it in place with a **Home** back button (or press **Esc**) to return to the
-grid. The header carries the phone name, status pills and, when connected, **DND / Mirror /
+grid. The header carries the phone's wallpaper thumbnail (an outline placeholder until the phone
+sends its wallpaper), phone name, status pills and, when connected, **DND / Mirror /
 Desktop** shortcuts; the **Connect** / **Pair phone…** button and the header's Messages and Settings
 icons open those panes in place on the main screen (the Phone pane opens for pairing/details via
-**Pair new phone…**). The Settings pane holds all the app preferences (updates, notifications,
+**Pair new phone…**). The same wallpaper thumbnail replaces the plain phone icon in the menu-bar
+device card and the Phone pane header. The Settings pane holds all the app preferences (updates, notifications,
 files, appearance, experimental and data controls). In narrow windows the tiles stack in a single
 scrollable column.
 
@@ -255,7 +257,7 @@ filtering.
 ## Notifications
 
 Status: ✅ mirrored to the desktop, quick reply, multi-line messages ·
-🟡 action buttons, "Open on phone", dedupe/coalescing, themed icons, per-app mute
+🟡 action buttons, "Open on phone", dedupe/coalescing, themed icons, per-app notification sync
 
 Notifications the phone forwards appear through your desktop notification daemon. They update in
 place when the phone updates them and close when they are dismissed on the phone. The phone decides
@@ -324,8 +326,20 @@ which apps it forwards.
   breeze, Adwaita), else the phone's monochrome glyph. Big pictures and callers' pictures appear as
   the notification image. Chat notifications (WhatsApp and similar) show the app icon: the phone
   sends only your own picture with them, never the sender's.
-- **Per-app mute** (🟡): a muted app produces no desktop popups. Its notifications still appear in
-  the GTK app and the Noctalia panel.
+- **Per-app notification sync** (🟡): turn notifications from an app on or off. A muted app
+  produces no desktop popups/banners, sound or automatic OTP copy. On macOS its notifications are
+  also hidden from the Notifications page, Home tile and menu-bar panel while sync is off; the
+  daemon still records them in the status snapshot, so the GTK app and Noctalia panel keep listing
+  them as before. The phone still sends the app's notifications over the connection; this is
+  local PC-side filtering (blocking on the phone's own show list stays in the phone app; the Mac
+  never sends service 5 `cmd 1` automatically).
+  - **macOS app:** *Notifications* → **Apps** opens a searchable **Notification sync** sheet with
+    a switch per app plus **Turn all off** / **Turn all on** buttons (Turn all off mutes every
+    app currently listed). *Settings → Notifications → Notification sync per app → Manage…* opens
+    the same sheet, and the menu-bar panel's Notifications section has a link to it. The
+    **bell-slash** button on a notification card (and panel row) turns that app off immediately.
+    The list combines the phone's app list, apps seen in recent notifications and already-muted
+    packages.
   - **GTK app:** a notification's **⋯** menu has *Mute app* (and *Unmute* once muted). The *Muted apps*
     list at the top of the *Notifications* page has an **Unmute** button per app.
   - **Noctalia:** the bell-off button on a notification in the panel (highlighted while muted), and
@@ -339,9 +353,10 @@ which apps it forwards.
     echo '{"cmd":"notif_mute"}' | socat - UNIX-CONNECT:$S          # list muted packages
     ```
 
-  The list lives in the daemon (`~/.local/share/smartconnect-linux/notif-mute.json`), so every
-  front-end shows the same one. The package name of each recent notification is the `pkg` field in
-  `smartconnectd status`, and `smartconnect-mirror --list-apps` lists all apps.
+  The list lives in the daemon (`~/.local/share/smartconnect-linux/notif-mute.json`; on macOS
+  `<state dir>/notif-mute.json`), so every front-end shows the same one. The package name of each
+  recent notification is the `pkg` field in `smartconnectd status`, and
+  `smartconnect-mirror --list-apps` lists all apps.
 - Notifications with custom layouts (some media players) carry no usable text and are skipped.
 
 ## SMS

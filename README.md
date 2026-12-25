@@ -69,7 +69,8 @@ If the Mac stays offline, check Local Network access and make sure your network 
 
 **Home** puts four live previews in one window. Click a tile to expand it, then click **Home**
 or press **Esc** to return. In a narrow window the tiles stack vertically.
-The header keeps **DND**, **Mirror** and **Desktop** within reach alongside **Messages**
+The header shows the phone's real wallpaper thumbnail (an outline placeholder until it arrives)
+and keeps **DND**, **Mirror** and **Desktop** within reach alongside **Messages**
 and **Settings** (the Phone pane stays reachable through pairing). The app uses Liquid Glass on
 macOS 26 and later and translucent material on earlier supported versions.
 
@@ -126,7 +127,7 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 
 | Feature | Status | Notes |
 |---|---|---|
-| Bento Home dashboard | ✅ | The four [Home tiles](docs/usage.md#macos-app-home) show live previews and expand in place. Use the header for quick actions and the Messages and Settings panes. |
+| Bento Home dashboard | ✅ | The four [Home tiles](docs/usage.md#macos-app-home) show live previews and expand in place. Use the header for the phone's wallpaper thumbnail, quick actions and the Messages and Settings panes. |
 | Liquid Glass interface | ✅ | Native SwiftUI `.glassEffect` and `GlassEffectContainer` on macOS 26 and newer, with `.ultraThinMaterial` fallback cards for the macOS 13 deployment target. |
 
 **Phone gallery**
@@ -142,6 +143,7 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 | Feature | Status | Notes |
 |---|---|---|
 | Phone notifications with quick reply | ✅ | Reply directly from a floating banner, the menu-bar panel or the Notifications pane. Cards show the source app’s icon and the actions it supports. |
+| Per-app notification sync | 🟡 | Turn individual apps off from **Notifications → Apps**, **Settings → Notifications → Manage…** or the bell-slash button on a notification, or use **Turn all off** / **Turn all on** in the app sheet. Off hides banners and Mac list entries and is stored in the daemon (`notif_mute`), shared with the GTK app and Noctalia plugin. |
 | Copy OTP | ✅ | Smart Connect automatically copies recognised codes to the Mac clipboard and masks them in floating banners. See [Copy OTP](#copy-otp) for manual controls. |
 | Notification action buttons ("Mark as read", ...) | 🟡 | Sent to the phone through a short, windowless app-streaming session, as the Windows app does. |
 | Open a notification | 🟡 | **Open on Mac** launches a matching local app when available. Otherwise **Open on phone** forwards the request to the phone. |
@@ -236,7 +238,7 @@ to maximum volume and restores the previous level when switched off.
 | Preference | What it changes |
 | --- | --- |
 | General | Turn on **Start SmartConnect at login** to keep the menu-bar app available. |
-| Notifications | Choose **Banner and sound** (default), **Banner only** or **Off**. Off keeps notifications in the app and calls still get a floating card. |
+| Notifications | Choose **Banner and sound** (default), **Banner only** or **Off**. Off keeps notifications in the app and calls still get a floating card. **Notification sync per app → Manage…** opens the app switch sheet. |
 | Files from phone | **Change…** sets the receive folder. **Show in Finder** locates a recent file. The daemon also accepts `--receive-dir` or `SMARTCONNECT_RECEIVE_DIR`. |
 | Appearance | Choose **System** (default), **Light** or **Dark** across windows, sheets and the panel. Enable **Show SmartConnect in the Dock** for a Dock icon. |
 | Experimental | Change [stream orientation](#streams) or enable **Advertise every phone feature tile**. Unsupported tiles time out after about 20 seconds. |

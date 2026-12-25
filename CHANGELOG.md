@@ -8,6 +8,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+### Added
+
+- macOS app: per-app notification sync. A searchable **Notification sync** sheet (**Apps** on the
+  Notifications page, **Settings → Notifications → Notification sync per app → Manage…**, or the
+  link at the bottom of the menu-bar Notifications section) lists phone apps with a switch per
+  app; notification cards and panel rows also have a bell-slash button to turn that app off. The
+  sheet has **Turn all off** and **Turn all on** buttons for every listed app. Choices are stored
+  in the daemon's shared `notif-mute.json` (`notif_mute`), so they match the GTK app, Noctalia
+  plugin and control socket; muted apps raise no banners or sound and are hidden from the Mac
+  app's notifications lists.
+
+### Changed
+
+- macOS app: the phone silhouette in the **Home header**, **menu-bar device card** and **Phone**
+  pane now shows the phone's real wallpaper, keeping the outline glyph as a placeholder until the
+  wallpaper arrives.
+
 ## [2.3.0] - 2026-12-24
 
 ### Added
