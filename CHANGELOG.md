@@ -8,6 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-26
+
 ### Added
 
 - macOS app: per-app notification sync. A searchable **Notification sync** sheet (**Apps** on the
