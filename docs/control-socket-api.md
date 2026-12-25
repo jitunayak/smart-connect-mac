@@ -452,9 +452,11 @@ The list is saved to `~/.local/share/smartconnect-linux/notif-mute.json` (always
 is `{"message":"saving <path>: <error>","ok":false}`. The in-memory list has already changed by
 then.
 
-Every successful reply carries the whole list in `muted`. The GTK app and the Noctalia plugin keep
-no list of their own: they show the latest `muted` they received, and take the package to mute from
-each notification's `pkg` in the [status object](#the-status-object).
+Every successful reply carries the whole list in `muted`. The GTK app, the Noctalia plugin and the
+macOS app keep no list of their own: they show the latest `muted` they received and take the
+package to mute from each notification's `pkg` in the [status object](#the-status-object). The
+macOS app also queries `notif_mute` (no `pkg`) on reconnect or activation to refresh its cached
+per-app switches, and hides muted apps' notifications from its own lists.
 
 ### SMS commands
 

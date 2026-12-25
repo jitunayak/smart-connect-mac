@@ -1118,6 +1118,9 @@ final class DaemonClient: ObservableObject {
     /// Notifications received over the bridge. They are merged with `status.notifications`, so the
     /// tab still works if the daemon's snapshot lags or filters an entry.
     @Published var bridgeNotifications: [PhoneNotification] = []
+    /// Packages whose notifications are turned off (`notif_mute` in the daemon). Shared with the
+    /// GTK app and Noctalia plugin; kept in sync from the control socket.
+    @Published var mutedApps: Set<String> = []
     /// Keys the user acted on (opened, answered or used an action button) or that arrived with a
     /// remove event (dismissed on the phone). They stay listed under the "Earlier" section.
     @Published var handledKeys: Set<String> = []
@@ -1137,7 +1140,8 @@ final class DaemonClient: ObservableObject {
     private var started = false
 
     /// All known notifications, newest first, de-duplicated by key, with the hidden ones filtered.
-    var recentNotifications: [PhoneNotification] {
+    /// Includes muted apps so the app-sync sheet can still name their launcher icon and app name.
+    var allRecentNotifications: [PhoneNotification] {
         var seen = Set<String>()
         var out: [PhoneNotification] = []
         for note in bridgeNotifications + (status?.notifications ?? [])
@@ -1145,6 +1149,16 @@ final class DaemonClient: ObservableObject {
             out.append(note)
         }
         return Array(out.prefix(300))
+    }
+
+    /// Notifications shown on the Mac: apps with notification sync turned off are hidden here and
+    /// the daemon already drops their banners before they reach the bridge.
+    var recentNotifications: [PhoneNotification] {
+        allRecentNotifications.filter { $0.pkg.isEmpty || !mutedApps.contains($0.pkg) }
+    }
+
+    func isAppMuted(_ pkg: String) -> Bool {
+        !pkg.isEmpty && mutedApps.contains(pkg)
     }
 
     func note(_ note: PhoneNotification) {
@@ -1258,8 +1272,12 @@ final class DaemonClient: ObservableObject {
                     if let data = line.data(using: .utf8),
                        let status = try? JSONDecoder().decode(PhoneStatus.self, from: data) {
                         Task { @MainActor in
+                            let wasOnline = self.online
                             self.status = status
                             self.online = true
+                            if !wasOnline {
+                                Task { await self.refreshMutedApps() }
+                            }
                             if !status.connected {
                                 self.clearCalls()
                             }
@@ -1352,6 +1370,60 @@ final class DaemonClient: ObservableObject {
             return ["ok": false, "message": "could not encode the request"]
         }
         return await request(line)
+    }
+
+    /// One JSON control-socket command, returned as a decoded object.
+    func requestJSON(_ obj: [String: Any]) async -> [String: Any] {
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let line = String(data: data, encoding: .utf8) else {
+            return ["ok": false, "message": "could not encode the request"]
+        }
+        return await request(line)
+    }
+
+    /// Re-reads the daemon's muted-app list (`notif_mute` without a package).
+    func refreshMutedApps() async {
+        let reply = await requestJSON(["cmd": "notif_mute"])
+        if reply["ok"] as? Bool == true, let list = reply["muted"] as? [String] {
+            mutedApps = Set(list)
+        }
+    }
+
+    /// Turns notification sync for one app on or off through the daemon's `notif_mute` command.
+    /// The daemon then drops the app's banners before they reach the bridge; `recentNotifications`
+    /// also hides them from the lists. Optimistic so the switch moves immediately, rolled back if
+    /// the daemon refuses or is not running.
+    func setAppMuted(_ pkg: String, _ muted: Bool) async -> Bool {
+        guard !pkg.isEmpty else { return false }
+        let previous = mutedApps
+        if muted {
+            mutedApps.insert(pkg)
+            NotificationBannerController.shared.dismissApp(pkg: pkg)
+        } else {
+            mutedApps.remove(pkg)
+        }
+        let reply = await requestJSON(["cmd": "notif_mute", "pkg": pkg, "mute": muted])
+        if reply["ok"] as? Bool == true, let list = reply["muted"] as? [String] {
+            mutedApps = Set(list)
+            return true
+        }
+        mutedApps = previous
+        return false
+    }
+
+    /// Re-enables every muted app (the "Turn all on" button in the app-sync sheet).
+    func unmuteAllApps() async {
+        let previous = mutedApps
+        mutedApps.removeAll()
+        for pkg in previous {
+            let reply = await requestJSON(["cmd": "notif_mute", "pkg": pkg, "mute": false])
+            if reply["ok"] as? Bool == true, let list = reply["muted"] as? [String] {
+                mutedApps = Set(list)
+            } else {
+                mutedApps = previous
+                return
+            }
+        }
     }
 
     /// Turns Do Not Disturb on or off. The daemon persists it, publishes it in the status and
@@ -1964,6 +2036,14 @@ final class NotificationBannerController: NSObject {
     /// Do Not Disturb is switched on.
     func dismissPhoneNotifications() {
         let keys = entries.map(\.item.key).filter { !$0.hasPrefix("files-") }
+        for key in keys { closeEntry(key: key) }
+    }
+
+    /// Closes phone banners from one app, e.g. when notification sync for that app is turned off.
+    func dismissApp(pkg: String) {
+        guard !pkg.isEmpty else { return }
+        let keys = entries.filter { $0.item.pkg == pkg && !$0.item.key.hasPrefix("files-") }
+            .map(\.item.key)
         for key in keys { closeEntry(key: key) }
     }
 
@@ -2926,6 +3006,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// inside `checkIfDue`, so ordinary clicks while the app is already up to date stay cheap.
     func applicationDidBecomeActive(_ notification: Notification) {
         UpdateChecker.shared.checkIfDue()
+        Task { await DaemonClient.shared.refreshMutedApps() }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -3213,14 +3294,16 @@ struct MenuContent: View {
         .onAppear { UpdateChecker.shared.checkIfDue() }
     }
 
-    /// The Tether-style device card: phone outline, bold name, status pills and three quick
-    /// actions. Everything is live off `PhoneStatus`, so it doubles as the at-a-glance header.
+    /// The Tether-style device card: the phone's real wallpaper thumbnail (or the outline
+    /// placeholder until it arrives), bold name, status pills and three quick actions. Everything
+    /// is live off `PhoneStatus`, so it doubles as the at-a-glance header.
     private var deviceCard: some View {
         let s = daemon.status
         let connected = s?.connected == true
         return VStack(spacing: 14) {
             HStack(spacing: 14) {
-                PhoneOutlineGlyph(active: connected)
+                PhoneWallpaperThumbnail(active: connected, wallpaper: s?.wallpaper,
+                                        width: 32, height: 52)
                 VStack(alignment: .leading, spacing: 7) {
                     // Fixed size, not minimumScaleFactor: the panel's width can shift a little
                     // between the Messages and Notifications sections, and the name must not
@@ -3365,6 +3448,57 @@ struct MenuContent: View {
     private var connectionColor: Color {
         if daemon.status?.connected == true { return .green }
         return daemon.online ? .orange : .secondary
+    }
+}
+
+/// Loads and caches the daemon-saved phone wallpaper. `PhoneStatus.wallpaper` carries a
+/// `?<md5>` cache-busting suffix; the key keeps it so a wallpaper change loads a fresh image.
+/// Returns nil until the phone has sent one (or if the file is gone) so callers keep their
+/// placeholder.
+private enum PhoneWallpaper {
+    private static let cache = NSCache<NSString, NSImage>()
+
+    static func image(from raw: String?) -> NSImage? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let key = raw as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let path = raw.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+            .first.map(String.init) ?? raw
+        guard let image = NSImage(contentsOfFile: path) else { return nil }
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+/// The phone as it appears in the device card, Home header and Phone pane: the phone's real
+/// wallpaper inside a rounded screen frame, falling back to the outline glyph until the real
+/// wallpaper is loaded.
+private struct PhoneWallpaperThumbnail: View {
+    let active: Bool
+    let wallpaper: String?
+    let width: CGFloat
+    let height: CGFloat
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: max(5, width * 0.23), style: .continuous)
+    }
+
+    var body: some View {
+        Group {
+            if let image = PhoneWallpaper.image(from: wallpaper) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.8))
+            } else {
+                PhoneOutlineGlyph(active: active)
+                    .scaleEffect(min(width / 34, height / 54))
+            }
+        }
+        .frame(width: width, height: height)
     }
 }
 
@@ -3958,6 +4092,7 @@ struct MenuNotificationsSection: View {
         get { _replyText.wrappedValue }
         nonmutating set { _replyText.wrappedValue = newValue }
     }
+    private var _showApps: State<Bool> = State(initialValue: false)
     /// Keys whose "Copy OTP" pill just showed "Copied"; reset after 1.5 s (Messages-page style).
     private var _copied: State<Set<String>> = State(initialValue: [])
     private var copied: Set<String> { _copied.wrappedValue }
@@ -3997,6 +4132,19 @@ struct MenuNotificationsSection: View {
                     }
                 }
             }
+            HStack {
+                Spacer(minLength: 0)
+                Button(daemon.mutedApps.isEmpty
+                       ? "Choose notification apps…"
+                       : "Apps · \(daemon.mutedApps.count) muted…") {
+                    _showApps.wrappedValue = true
+                }
+                .font(.caption2)
+                .buttonStyle(.link)
+            }
+        }
+        .sheet(isPresented: _showApps.projectedValue) {
+            NotificationAppsView()
         }
     }
 
@@ -4006,6 +4154,17 @@ struct MenuNotificationsSection: View {
                 NotificationSourceIcon(iconPath: note.icon, pkg: note.pkg, app: note.app, size: 24)
                 Text(note.app).font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
+                if !note.pkg.isEmpty {
+                    Button {
+                        Task { _ = await daemon.setAppMuted(note.pkg, true) }
+                    } label: {
+                        Image(systemName: "bell.slash").font(.system(size: 9, weight: .semibold))
+                            .frame(width: 20, height: 20)
+                            .background(Circle().fill(Color.primary.opacity(0.07)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Turn off notifications from \(note.app.isEmpty ? note.pkg : note.app)")
+                }
                 if isHandled {
                     Button {
                         daemon.removeNote(key: note.key)
@@ -4766,9 +4925,8 @@ private struct HomeHeader: View {
     }
 
     private var glyph: some View {
-        PhoneOutlineGlyph(active: connected)
-            .scaleEffect(0.74)
-            .frame(width: 28, height: 42)
+        PhoneWallpaperThumbnail(active: connected, wallpaper: daemon.status?.wallpaper,
+                                width: 28, height: 44)
     }
 
     private var deviceInfo: some View {
@@ -5193,9 +5351,9 @@ struct PhoneView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 14) {
-                    Image(systemName: daemon.status?.connected == true ? "iphone.radiowaves.left.and.right" : "iphone.slash")
-                        .font(.system(size: 28))
-                        .foregroundStyle(daemon.status?.connected == true ? .green : .secondary)
+                    PhoneWallpaperThumbnail(active: daemon.status?.connected == true,
+                                            wallpaper: daemon.status?.wallpaper,
+                                            width: 34, height: 56)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(daemon.status?.name ?? "No phone paired").font(.title2.bold())
                         Text(daemon.status?.connected == true ? (daemon.status?.model ?? "Connected") : "Not connected")
@@ -5317,10 +5475,7 @@ struct Edge70PhoneView: View {
     }()
 
     private var wallpaper: NSImage? {
-        guard let raw = daemon.status?.wallpaper else { return nil }
-        // The daemon appends `?md5` for its own QML cache busting; load the real path.
-        let path = raw.split(separator: "?").first.map(String.init) ?? raw
-        return NSImage(contentsOfFile: path)
+        PhoneWallpaper.image(from: daemon.status?.wallpaper)
     }
 
     var body: some View {
@@ -5511,6 +5666,7 @@ struct NotificationsView: View {
         get { _replyText.wrappedValue }
         nonmutating set { _replyText.wrappedValue = newValue }
     }
+    private var _showApps: State<Bool> = State(initialValue: false)
     /// Keys whose "Copy OTP" pill just showed "Copied"; reset after 1.5 s (Messages-page style).
     private var _copied: State<Set<String>> = State(initialValue: [])
     private var copied: Set<String> { _copied.wrappedValue }
@@ -5600,6 +5756,19 @@ struct NotificationsView: View {
                 }
             }
             Spacer(minLength: 0)
+            Button {
+                _showApps.wrappedValue = true
+            } label: {
+                Label("Apps", systemImage: "bell.badge")
+                    .font(.system(size: 12.5, weight: .medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+            }
+            .buttonStyle(.plain)
+            .glassSurface(cornerRadius: 12, interactive: true)
+            .help(daemon.mutedApps.isEmpty
+                  ? "Choose which apps send notifications to this Mac"
+                  : "Choose which apps send notifications to this Mac · \(daemon.mutedApps.count) muted")
             if !handled.isEmpty {
                 Button {
                     daemon.removeAllHandled()
@@ -5613,6 +5782,9 @@ struct NotificationsView: View {
                 .glassSurface(cornerRadius: 12, interactive: true)
                 .help("Remove opened, replied to or dismissed notifications")
             }
+        }
+        .sheet(isPresented: _showApps.projectedValue) {
+            NotificationAppsView()
         }
     }
 
@@ -5683,6 +5855,9 @@ struct NotificationsView: View {
                                 .background(Capsule().fill(Color.primary.opacity(0.07)))
                         }
                         Spacer(minLength: 4)
+                        if !note.pkg.isEmpty {
+                            muteButton(note)
+                        }
                         if isHandled {
                             removeButton(note)
                         }
@@ -5766,6 +5941,23 @@ struct NotificationsView: View {
         .glassSurface(cornerRadius: 12, interactive: true)
     }
 
+    private func muteButton(_ note: PhoneNotification) -> some View {
+        let name = note.app.isEmpty ? note.pkg : note.app
+        return Button {
+            Task { _ = await daemon.setAppMuted(note.pkg, true) }
+        } label: {
+            Image(systemName: "bell.slash")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.primary.opacity(0.07)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Turn off notifications from \(name)")
+        .accessibilityLabel("Turn off notifications from \(name)")
+    }
+
     private func removeButton(_ note: PhoneNotification) -> some View {
         Button {
             daemon.removeNote(key: note.key)
@@ -5780,6 +5972,159 @@ struct NotificationsView: View {
         .buttonStyle(.plain)
         .help("Remove notification")
         .accessibilityLabel("Remove notification")
+    }
+}
+
+private struct NotificationAppEntry: Identifiable, Hashable {
+    let pkg: String
+    let name: String
+    let iconPath: String?
+    var id: String { pkg }
+}
+
+/// Per-app notification sync: every app the phone shares (its app list plus apps seen in recent
+/// notifications, muted ones included) with a switch calling the daemon's `notif_mute` command.
+private struct NotificationAppsView: View {
+    private var _dismiss = Environment(\.dismiss)
+    private var _daemon: EnvironmentObject<DaemonClient> = EnvironmentObject()
+    private var daemon: DaemonClient { _daemon.wrappedValue }
+    private var _host: ObservedObject<StreamHost> = ObservedObject(wrappedValue: StreamHost.shared)
+    private var host: StreamHost { _host.wrappedValue }
+    private var _query: State<String> = State(initialValue: "")
+    private var query: String { _query.wrappedValue }
+
+    var body: some View {
+        let entries = allEntries()
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let shown = q.isEmpty ? entries : entries.filter {
+            $0.name.lowercased().contains(q) || $0.pkg.lowercased().contains(q)
+        }
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Notification sync").font(.title2.bold())
+                    Text("Choose which apps can send notifications to this Mac. Turn an app off to stop its banners and hide its notifications; the choice is saved in the daemon and shared with the other Smart Connect front-ends.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                if !daemon.mutedApps.isEmpty {
+                    Button("Turn all on") {
+                        Task { await daemon.unmuteAllApps() }
+                    }
+                    .controlSize(.small)
+                }
+            }
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search apps", text: _query.projectedValue)
+                    .textFieldStyle(.plain)
+                if !query.isEmpty {
+                    Button {
+                        _query.wrappedValue = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.06)))
+            if shown.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: entries.isEmpty ? "app.badge" : "magnifyingglass")
+                        .font(.system(size: 26))
+                        .foregroundStyle(.secondary)
+                    Text(entries.isEmpty
+                         ? "No apps yet. Connect your phone or wait for its app list or notifications."
+                         : "No apps match “\(query)”.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        ForEach(shown) { entry in
+                            appRow(entry)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            HStack {
+                Text(daemon.mutedApps.isEmpty
+                     ? "\(entries.count) apps · all syncing"
+                     : "\(entries.count) apps · \(daemon.mutedApps.count) muted")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Done") { _dismiss.wrappedValue() }
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 500, height: 560)
+        .onAppear {
+            host.requestAppsIfStale()
+            Task { await daemon.refreshMutedApps() }
+        }
+    }
+
+    private func appRow(_ app: NotificationAppEntry) -> some View {
+        let muted = daemon.mutedApps.contains(app.pkg)
+        return HStack(spacing: 11) {
+            NotificationSourceIcon(iconPath: app.iconPath, pkg: app.pkg, app: app.name, size: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.name).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                Text(app.pkg).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            Text(muted ? "Off" : "On")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(muted ? .secondary : .primary)
+            Toggle("", isOn: Binding(
+                get: { !daemon.mutedApps.contains(app.pkg) },
+                set: { on in Task { _ = await daemon.setAppMuted(app.pkg, !on) } }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .accessibilityLabel("Sync \(app.name) notifications")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .fill(Color.primary.opacity(muted ? 0.035 : 0.055)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.primary.opacity(muted ? 0.04 : 0), lineWidth: 0.5))
+    }
+
+    private func allEntries() -> [NotificationAppEntry] {
+        var byPkg: [String: NotificationAppEntry] = [:]
+        for app in host.apps where !app.pkg.isEmpty {
+            let icon = app.iconName.isEmpty
+                ? nil
+                : Paths.iconCache.appendingPathComponent(app.iconName).path
+            byPkg[app.pkg] = NotificationAppEntry(pkg: app.pkg, name: app.name, iconPath: icon)
+        }
+        for note in daemon.allRecentNotifications where !note.pkg.isEmpty {
+            let existing = byPkg[note.pkg]
+            let name = existing?.name ?? (note.app.isEmpty ? note.pkg : note.app)
+            byPkg[note.pkg] = NotificationAppEntry(pkg: note.pkg, name: name,
+                                                   iconPath: note.icon ?? existing?.iconPath)
+        }
+        for pkg in daemon.mutedApps where byPkg[pkg] == nil && !pkg.isEmpty {
+            byPkg[pkg] = NotificationAppEntry(pkg: pkg, name: pkg, iconPath: nil)
+        }
+        return byPkg.values.sorted {
+            $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+        }
     }
 }
 
@@ -8224,6 +8569,7 @@ struct SettingsView: View {
         get { _notificationDelivery.wrappedValue }
         nonmutating set { _notificationDelivery.wrappedValue = newValue }
     }
+    private var _showNotificationApps: State<Bool> = State(initialValue: false)
     private var _filesError: State<String?> = State(initialValue: nil)
     private var filesError: String? {
         get { _filesError.wrappedValue }
@@ -8384,6 +8730,18 @@ struct SettingsView: View {
                 Text("How the phone's notifications reach the Mac. **Banner and sound** (the default) shows a floating banner with the source app's icon and plays the alert sound; **Banner only** shows the banner quietly; **Off** raises no banner and no sound — the notification still appears in SmartConnect's own Notifications page. Calls keep their floating card in every mode. For a blanket silence, use the **DND** button in the menu-bar panel or on the Phone page: it turns the phone's do-not-disturb on for this Mac so the phone stops sending notifications entirely (including calls) until DND is turned off.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    Label("Notification sync per app", systemImage: "bell.badge")
+                    Spacer()
+                    Text(daemon.mutedApps.isEmpty ? "All apps on" : "\(daemon.mutedApps.count) muted")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Manage…") { _showNotificationApps.wrappedValue = true }
+                        .controlSize(.small)
+                }
+                Text("Turn notifications from individual apps on or off. Off stops that app's banners and hides its notifications from the Mac app; the muted list is stored in the daemon (`notif-mute.json`) and shared with the GTK app and Noctalia plugin.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("Files from phone") {
                 LabeledContent("Save shared files to") {
@@ -8532,6 +8890,9 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .padding(embedded ? 0 : 8)
+        .sheet(isPresented: _showNotificationApps.projectedValue) {
+            NotificationAppsView()
+        }
     }
 }
 

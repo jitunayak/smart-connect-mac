@@ -13,3 +13,5 @@ Design log for this repository: one line per note. See [CLAUDE.md](../CLAUDE.md)
 - [notifications-glass.md](notifications-glass.md) — macOS Notifications pane redesigned as roomy Liquid Glass cards with 42 pt source icons, readable title/body hierarchy, glass action pills and roomier Home/menu previews.
 - [call-card-shadow.md](call-card-shadow.md) — floating call card uses the native panel shadow, Liquid Glass on macOS 26+, and a clear border with no green/secondary outline.
 - [call-banner-dismiss.md](call-banner-dismiss.md) — floating call banner dismiss/hide, smooth open/close animation, and trimming black frames from caller profile photos.
+- [phone-wallpaper-thumbnail.md](phone-wallpaper-thumbnail.md) — phone preview in Home header, menu-bar device card and Phone pane uses the real wallpaper with an outline placeholder until loaded.
+- [per-app-notification-sync.md](per-app-notification-sync.md) — macOS per-app notification sync sheet backed by the daemon's `notif_mute` list, with search, switches, bell-slash quick mute and hidden muted notifications.
