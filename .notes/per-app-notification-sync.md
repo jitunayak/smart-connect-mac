@@ -5,8 +5,8 @@
 - The macOS app can turn phone notifications from individual apps on or off, backed by the
   daemon's existing `notif_mute` list (`<state dir>/notif-mute.json`).
 - A searchable **Notification sync** sheet lists the apps from the phone's app list, every app
-  seen in recent notifications, and any already-muted package. Each row has a switch, and
-  **Turn all on** clears the muted list.
+  seen in recent notifications, and any already-muted package. Each row has a switch, and the
+  header has **Turn all off** (mutes every listed app) and **Turn all on** (clears the muted list).
 - Entry points: **Apps** in the Notifications page header, **Settings → Notifications →
   Notification sync per app → Manage…**, a link at the bottom of the menu-bar panel's
   Notifications section, and a bell-slash button on notification cards and panel rows that turns
@@ -21,7 +21,8 @@
   - `DaemonClient` owns `mutedApps: Set<String>`. `refreshMutedApps()` reads the list with
     `{"cmd":"notif_mute"}` on daemon reconnect, app activation and when the sync sheet opens.
   - `setAppMuted(_:_:)` sends `notif_mute` for one package and updates the set optimistically
-    (rolled back on an error reply). `unmuteAllApps()` sends `mute:false` for each cached package.
+    (rolled back on an error reply). `muteAllApps(_:)` loops `mute:true` over every app in the
+    sheet; `unmuteAllApps()` sends `mute:false` for each cached package.
   - `allRecentNotifications` keeps the pre-filter list so the sync sheet can still show app names
     and icons for muted apps; `recentNotifications` filters out packages in `mutedApps`.
   - `NotificationAppsView` merges `StreamHost.shared.apps` (phone app list + icon cache),

@@ -143,7 +143,7 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 | Feature | Status | Notes |
 |---|---|---|
 | Phone notifications with quick reply | ✅ | Reply directly from a floating banner, the menu-bar panel or the Notifications pane. Cards show the source app’s icon and the actions it supports. |
-| Per-app notification sync | 🟡 | Turn individual apps off from **Notifications → Apps**, **Settings → Notifications → Manage…** or the bell-slash button on a notification. Off hides banners and Mac list entries and is stored in the daemon (`notif_mute`), shared with the GTK app and Noctalia plugin. |
+| Per-app notification sync | 🟡 | Turn individual apps off from **Notifications → Apps**, **Settings → Notifications → Manage…** or the bell-slash button on a notification, or use **Turn all off** / **Turn all on** in the app sheet. Off hides banners and Mac list entries and is stored in the daemon (`notif_mute`), shared with the GTK app and Noctalia plugin. |
 | Copy OTP | ✅ | Smart Connect automatically copies recognised codes to the Mac clipboard and masks them in floating banners. See [Copy OTP](#copy-otp) for manual controls. |
 | Notification action buttons ("Mark as read", ...) | 🟡 | Sent to the phone through a short, windowless app-streaming session, as the Windows app does. |
 | Open a notification | 🟡 | **Open on Mac** launches a matching local app when available. Otherwise **Open on phone** forwards the request to the phone. |

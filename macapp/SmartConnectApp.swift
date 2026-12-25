@@ -1411,6 +1411,25 @@ final class DaemonClient: ObservableObject {
         return false
     }
 
+    /// Turns off every listed app at once (the "Turn all off" button in the app-sync sheet).
+    /// The daemon command takes one package per request, so this loops over the visible app list.
+    func muteAllApps(_ pkgs: [String]) async {
+        let unique = Array(Set(pkgs.filter { !$0.isEmpty })).sorted()
+        guard !unique.isEmpty else { return }
+        let previous = mutedApps
+        mutedApps.formUnion(unique)
+        for pkg in unique { NotificationBannerController.shared.dismissApp(pkg: pkg) }
+        for pkg in unique {
+            let reply = await requestJSON(["cmd": "notif_mute", "pkg": pkg, "mute": true])
+            if reply["ok"] as? Bool == true, let list = reply["muted"] as? [String] {
+                mutedApps = Set(list)
+            } else {
+                mutedApps = previous
+                return
+            }
+        }
+    }
+
     /// Re-enables every muted app (the "Turn all on" button in the app-sync sheet).
     func unmuteAllApps() async {
         let previous = mutedApps
@@ -6009,11 +6028,19 @@ private struct NotificationAppsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                if !daemon.mutedApps.isEmpty {
-                    Button("Turn all on") {
-                        Task { await daemon.unmuteAllApps() }
+                HStack(spacing: 6) {
+                    if !entries.isEmpty {
+                        Button("Turn all off") {
+                            Task { await daemon.muteAllApps(entries.map(\.pkg)) }
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
+                    if !daemon.mutedApps.isEmpty {
+                        Button("Turn all on") {
+                            Task { await daemon.unmuteAllApps() }
+                        }
+                        .controlSize(.small)
+                    }
                 }
             }
             HStack(spacing: 6) {

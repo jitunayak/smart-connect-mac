@@ -334,11 +334,12 @@ which apps it forwards.
   local PC-side filtering (blocking on the phone's own show list stays in the phone app; the Mac
   never sends service 5 `cmd 1` automatically).
   - **macOS app:** *Notifications* → **Apps** opens a searchable **Notification sync** sheet with
-    a switch per app and **Turn all on**. *Settings → Notifications → Notification sync per app →
-    Manage…* opens the same sheet, and the menu-bar panel's Notifications section has a link to
-    it. The **bell-slash** button on a notification card (and panel row) turns that app off
-    immediately. The list combines the phone's app list, apps seen in recent notifications and
-    already-muted packages.
+    a switch per app plus **Turn all off** / **Turn all on** buttons (Turn all off mutes every
+    app currently listed). *Settings → Notifications → Notification sync per app → Manage…* opens
+    the same sheet, and the menu-bar panel's Notifications section has a link to it. The
+    **bell-slash** button on a notification card (and panel row) turns that app off immediately.
+    The list combines the phone's app list, apps seen in recent notifications and already-muted
+    packages.
   - **GTK app:** a notification's **⋯** menu has *Mute app* (and *Unmute* once muted). The *Muted apps*
     list at the top of the *Notifications* page has an **Unmute** button per app.
   - **Noctalia:** the bell-off button on a notification in the panel (highlighted while muted), and
