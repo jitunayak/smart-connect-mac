@@ -10,7 +10,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The READM
 
 ### Added
 
-- USB connection mode: Smart Connect's USB CDC-NCM/Ethernet link is detected on Linux and macOS, advertised through `_readyfor._tcp`, served at `/readyfor/rdp`, included as the first `policies` entry (`usb` before `wifi`, empty lists omitted), preferred for reconnect with automatic failover on unplug, and switchable over the control socket (`connect` / `switch_transport`).
+- USB connection mode: Smart Connect's USB Ethernet link is detected on Linux (`cdc_ncm`/`cdc_ether`/`rndis_host`) and on macOS for CDC-NCM/ECM adapters, advertised through `_readyfor._tcp`, served at `/readyfor/rdp`, included as the first `policies` entry (`usb` before `wifi`, empty lists omitted), preferred for reconnect with automatic failover on unplug, and switchable over the control socket (`connect` / `switch_transport`). **macOS limitation (verified on a phone):** stock Motorola phones in USB connection mode expose an RNDIS-only gadget and stock macOS has no RNDIS driver, so USB mode cannot bring up a link there; use Wi-Fi on macOS.
 - macOS app: Phone pane and status pills now show the active USB/Wi-Fi transport, USB interface, PC/phone addresses and link speed, with **Connect over USB**, **Switch to USB** and **Switch to Wi-Fi** actions.
 - Control socket: `connect` and `switch_transport` accept an optional `transport` (`auto`, `usb`, `wifi`), and status adds `transport`, `transportGeneration`, `usbAvailable`, `usbInterface`, `usbPcAddress`, `usbPhoneAddress` and `usbSpeedMbps`.
 

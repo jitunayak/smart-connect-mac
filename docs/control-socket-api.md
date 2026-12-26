@@ -691,7 +691,7 @@ when unknown.
 | `phoneAddress` | string or null | The phone's IP address on the last verified connection (the WebSocket peer). `null` until the first one; kept after a disconnect. `smartconnect-fex fetch-app-icons` pulls the app icons from this address. |
 | `transport` | string or null | Active session transport: `"usb"` or `"wifi"`. `null` while disconnected. |
 | `transportGeneration` | int | Monotonically increasing counter bumped whenever a session starts, switches or drops. |
-| `usbAvailable` | bool | Whether a wired USB network link (USB Ethernet / CDC-NCM/Ethernet) is currently detected on this host. |
+| `usbAvailable` | bool | Whether a wired USB network link (USB Ethernet / CDC-NCM / ECM) is currently detected on this host. Stock macOS has no RNDIS driver, so RNDIS-only phones report `false` there. |
 | `usbInterface` | string or null | Host network interface name of the preferred USB link (for example `en10` on macOS). |
 | `usbPcAddress` | string or null | Host IPv4 address on that USB link (for example `192.168.201.162`). |
 | `usbPhoneAddress` | string or null | Phone IPv4 address learned on the USB link, or the preferred candidate on the USB subnet (for example `192.168.201.161`). |
@@ -757,7 +757,7 @@ Message (in `messages`):
 |---|---|---|
 | `unknown command "<x>"` | any | Unknown word, unknown `cmd`, or a JSON line without `cmd` (`<x>` is empty then). |
 | `unknown transport "<x>"` | `connect`, `switch_transport` | `transport` is not `auto`, `usb`/`cable` or `wifi`/`wi-fi`/`wlan`/`lan`. |
-| `no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled` | `connect` (`usb`), `switch_transport` (`usb`) | Requested USB transport but no USB Ethernet/CDC-NCM link is detected on the host. |
+| `no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled` | `connect` (`usb`), `switch_transport` (`usb`) | Requested USB transport but no USB Ethernet/CDC-NCM/ECM link is detected on the host (RNDIS-only phones are not detected on stock macOS, which has no RNDIS driver). |
 | `no Wi-Fi/LAN IPv4 address available to switch to` | `connect` (`wifi`), `switch_transport` (`wifi`) | Requested Wi-Fi switch while connected, but the host has no non-USB private IPv4 address. |
 | `phone not connected` | `send`, `reply`, `sms_send`, `sms_mark_read` | No phone session. |
 | `not connected` | `disconnect` | No phone session. |

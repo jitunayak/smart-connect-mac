@@ -2,17 +2,25 @@
 
 ## What
 
-- Smart Connect's **USB connection mode** works over a USB CDC-NCM/Ethernet link, not Android Open
-  Accessory (AOAP) data tunneling or `adb`. On that link the phone and PC share a private IPv4
-  subnet (stock NCM defaults: PC `192.168.201.162`, phone `192.168.201.161`); linking a cable does
-  not require root, extra phone apps or a runtime `adb` dependency.
+- Smart Connect's **USB connection mode** works over a USB Ethernet link (CDC-NCM/ECM or RNDIS),
+  not Android Open Accessory (AOAP) data tunneling or `adb`. On that link the phone and PC share a
+  private IPv4 subnet (documented stock NCM defaults: PC `192.168.201.162`, phone
+  `192.168.201.161`); linking a cable does not require root, extra phone apps or a runtime `adb`
+  dependency.
+- **Hardware finding (macOS):** a stock Motorola phone in Smart Connect USB connection mode
+  enumerates an **RNDIS-only** USB Ethernet function (plus ADB), not CDC-NCM/ECM. macOS ships
+  `AppleUSBDeviceNCM`/`AppleUSBECM` but no RNDIS driver, so no host network interface is created
+  and the daemon detects no USB link. USB mode is therefore not usable on stock macOS with that
+  phone; the code remains implemented and unit-tested for CDC-NCM/ECM hosts, and works on Linux
+  through the kernel's `rndis_host`/`cdc_ncm`/`cdc_ether` drivers.
 - The daemon detects wired USB network interfaces on the host:
   - **Linux:** sysfs/USB net drivers (`cdc_ncm`, `cdc_ether`, `rndis_host`, `cdc_mbim`, `ipheth`,
     etc.), with route/ARP and NetworkManager DHCP-server hints.
   - **macOS:** built-in USB Ethernet / CDC-NCM interfaces reported by System Profiler
     (`SPEthernetDataType`), plus `netstat`, `arp`, `ifconfig` and `ipconfig` for routes, neighbors,
     carrier and DHCP hints. macOS has no bundled RNDIS driver, so RNDIS-only devices simply do not
-    appear as a usable Ethernet interface; CDC-NCM/ECM devices do.
+    appear as a usable Ethernet interface; CDC-NCM/ECM devices do. This is what happened with the
+    stock phone on this host.
 - USB endpoints are **transient**: USB mDNS endpoints and the last USB phone IP live in memory, not
   in `phone-endpoints.json`. Persisted Wi-Fi endpoints are left untouched by USB plug/unplug.
 - Invites and pairing QRs include a `policies` array with `"usb"` before `"wifi"`, omitting empty
@@ -65,7 +73,7 @@
 
 ```mermaid
 flowchart TD
-    P["Phone over USB CDC-NCM<br/>(stock Smart Connect USB mode)"] -->|"USB subnet<br/>mDNS _readyfor._tcp"| PC
+    P["Phone over USB Ethernet<br/>(stock Smart Connect USB mode:<br/>RNDIS or CDC-NCM/ECM)"] -->|"USB subnet<br/>mDNS _readyfor._tcp"| PC
     PC["smartconnectd"] --> A["advertise _readyfor._tcp<br/>and _readyformdns._tcp"]
     PC --> B["serve /readyfor/rdp on control port"]
     PC --> C["detect USB NIC<br/>(Linux sysfs / macOS System Profiler)"]
@@ -96,9 +104,11 @@ Key edge cases handled:
 
 - The stock phone app's USB mode is just a network link; reusing the existing TLS control channel
   and service traffic keeps protocol compatibility and avoids a separate USB transport stack.
-- macOS cannot assume RNDIS support. Detecting built-in CDC-NCM/ECM interfaces and gracefully
-  reporting `no USB network interface detected` when absent is honest and avoids requiring root,
-  kexts, `adb` or extra phone software.
+- macOS cannot assume RNDIS support, and real-hardware testing showed stock phones are
+  RNDIS-only. Detecting built-in CDC-NCM/ECM interfaces and gracefully reporting `no USB network
+  interface detected` when absent is honest and avoids requiring root, kexts, `adb` or extra phone
+  software. Delivering RNDIS on macOS would need a third-party kext or an entitled DriverKit
+  extension, which is out of scope for a no-root app; users on macOS pair and connect over Wi-Fi.
 - Keeping USB endpoints transient prevents a stale USB IP from poisoning persisted Wi-Fi reconnect
   state, while still allowing USB-first reconnect while the cable is attached.
 - Advertising `_readyfor._tcp` for the daemon's lifetime is simpler and race-free compared with
@@ -111,9 +121,17 @@ Key edge cases handled:
   (includes `usb_failover_tests` and platform USB parser tests).
 - `swiftc -typecheck -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0
   macapp/SmartConnectApp.swift` passes.
-- **Not yet verified on hardware on macOS:** no Motorola phone / USB capture was attached during
-  this change, so the real macOS NCM interface naming, DHCP/route behavior and `/readyfor/rdp`
-  exchange with a phone remain to be validated. The Linux USB path and failover were reported
-  live-verified in the reference implementation.
+- **Verified on macOS hardware (motorola edge 70, stock Smart Connect):** with USB connection mode
+  enabled, the phone re-enumerated with an RNDIS configuration exposing `RNDIS Communications
+  Control` and `RNDIS Ethernet Data` interfaces (plus ADB), and no CDC-NCM/ECM interface. macOS
+  had `AppleUSBDeviceNCM` and `AppleUSBECM` loaded but nothing bound to the phone; no USB Ethernet
+  interface appeared (`ifconfig` and System Profiler `SPEthernetDataType` stayed empty). The daemon
+  reported `usbAvailable:false`, the pairing QR's `policies` contained only `wifi`, and no USB
+  phone traffic reached `/readyfor/rdp`. This confirms USB connection mode is not feasible on
+  stock macOS for an RNDIS-only phone without an RNDIS driver. The macOS NCM/ECM interface
+  detection/DHCP path and `/readyfor/rdp` exchange with a live NCM phone therefore remain
+  unverified on hardware here; `_readyfor._tcp` advertisement, `_readyformdns._tcp` advertisement,
+  control server and additive status fields were confirmed running in the installed build.
+- The Linux USB path and failover were reported live-verified in the reference implementation.
 - `cargo build --release --workspace` is blocked on this host by missing `pkg-config`/GStreamer
   development libraries for the `webcam` member; root package builds and tests are clean.

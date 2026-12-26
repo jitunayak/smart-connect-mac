@@ -33,10 +33,11 @@ The [development build](CHANGELOG.md#unreleased) also labels the Messages and Se
 ## Requirements
 
 You’ll need **macOS 13 or later** and a Motorola phone with **Smart Connect**. Connect the two
-over the same Wi-Fi network and subnet for discovery, or over USB using Smart Connect’s **USB
-connection mode** (a built-in CDC-NCM/ECM USB Ethernet link; RNDIS-only devices need a driver macOS
-does not ship). USB connection mode is implemented but has not yet been verified on a phone from
-macOS — see [feature status](#feature-status).
+over the same Wi-Fi network and subnet for discovery and pairing. Smart Connect’s **USB connection
+mode** also works on Linux, where the kernel includes both CDC-NCM/ECM and RNDIS drivers. Stock
+macOS only ships CDC-NCM/ECM drivers; a stock Motorola phone in USB connection mode exposes an
+RNDIS-only gadget, which macOS does not drive, so USB mode is not usable on stock macOS with that
+phone (no kext or `adb` is installed). See [feature status](#feature-status).
 
 ## Install
 
@@ -69,12 +70,15 @@ If the Mac stays offline, check Local Network access and make sure your network 
 (UDP 5353) and inbound TCP 52020 on the Mac.
 
 **USB connection mode:** turn on **USB connection mode** in Smart Connect on the phone and connect
-it with a data-capable USB cable. The phone creates a private USB Ethernet link to the Mac; no root,
-`adb` or extra phone app is needed. The daemon advertises `_readyfor._tcp` and serves
-`/readyfor/rdp` on the same control port, detects USB Ethernet links automatically, orders USB
-ahead of Wi-Fi when reconnecting, and falls back to Wi-Fi/Bluetooth if the cable is unplugged. The
-**Phone** pane shows the USB interface, PC/phone addresses and link speed, with **Connect over
-USB**, **Switch to USB** and **Switch to Wi-Fi** actions. If no USB network interface appears, see
+it with a data-capable USB cable. The phone creates a private USB Ethernet link (CDC-NCM/ECM or
+RNDIS); no root, `adb` or extra phone app is needed. Linux drives both link types through its
+kernel modules. **Stock macOS does not drive the RNDIS-only link exposed by stock Motorola phones,
+so on macOS pair and connect over Wi-Fi.** On hosts with a usable USB Ethernet link, the daemon
+advertises `_readyfor._tcp` and serves `/readyfor/rdp` on the same control port, detects USB
+Ethernet links automatically, orders USB ahead of Wi-Fi when reconnecting, and falls back to
+Wi-Fi/Bluetooth if the cable is unplugged. The **Phone** pane shows the USB interface, PC/phone
+addresses and link speed, with **Connect over USB**, **Switch to USB** and **Switch to Wi-Fi**
+actions. If no USB network interface appears, see
 [USB connection mode troubleshooting](docs/troubleshooting.md#usb-connection-mode).
 
 ## Interface tour
@@ -132,8 +136,8 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 | Pairing by QR code | ✅ | Scan a QR from the Smart Connect app. The Mac then appears in the phone's device list. |
 | Reconnect over Wi-Fi (mDNS) | ✅ | The phone's Connect button, and the daemon dialing the phone back. |
 | Automatic reconnect | ✅ | After drops, at startup and after a failed Connect, with the phone's app in the background or open. |
-| USB connection mode (CDC-NCM/Ethernet) | 🟡 | Detects USB Ethernet links, advertises `_readyfor._tcp`, serves `/readyfor/rdp`, includes `usb` before `wifi` in invites, prefers USB when reconnecting and fails over on unplug. No root or `adb`; macOS needs a built-in CDC-NCM/ECM USB Ethernet link (RNDIS-only devices are not supported). Implemented but not yet verified on a phone from macOS. |
-| Connect over USB / switch USB ↔ Wi-Fi | 🟡 | Control socket `connect`/`switch_transport` with `usb` or `wifi`, plus **Connect over USB**, **Switch to USB** and **Switch to Wi-Fi** in the macOS app. Same status/transport details as the row above. |
+| USB connection mode (CDC-NCM/ECM or RNDIS) | ❌ | Implemented for Linux (`cdc_ncm`/`cdc_ether`/`rndis_host`) and for macOS hosts with a CDC-NCM/ECM link: detects USB Ethernet interfaces, advertises `_readyfor._tcp`, serves `/readyfor/rdp`, includes `usb` before `wifi` in invites, prefers USB when reconnecting and fails over on unplug. Verified on a phone on macOS: stock Smart Connect USB mode exposes an RNDIS-only gadget (no CDC-NCM/ECM interface), and stock macOS has no RNDIS driver, so no USB network interface appears and USB mode cannot connect. Use Wi-Fi on macOS. |
+| Connect over USB / switch USB ↔ Wi-Fi | ❌ | Control socket `connect`/`switch_transport` with `usb` or `wifi` and the macOS **Connect over USB**, **Switch to USB** and **Switch to Wi-Fi** actions are implemented and unit-tested, but require a detected USB network link, which stock macOS cannot provide for an RNDIS-only phone. |
 | Bluetooth LE wake | 🟡 | A native helper advertises the ReadyFor GATT service and writes the wake frame, so a desktop Connect reaches a backgrounded Smart Connect app. |
 | Feature tiles for this Mac on the phone | ✅ | Screen share / Mobile desktop, App streaming, Clipboard sync, PC lock and Hotspot are advertised by default. |
 
@@ -299,10 +303,13 @@ state folder for details.
   pairing another.
 - **Cross Control and phone-as-a-display are not implemented on macOS.** Those features live in
   the Linux project. The tiles can still be advertised (they time out on the phone).
-- **USB connection mode is implemented but unverified on macOS hardware here.** macOS only
-  drives USB Ethernet/CDC-NCM/ECM adapters built into the OS; phones that expose only RNDIS need a
-  vendor kext or a kernel extension, which this app does not install. USB addresses stay transient
-  and are not written to the saved Wi-Fi endpoints file.
+- **USB connection mode does not work on stock macOS with stock Motorola phones.** Verified on a
+  phone: Smart Connect's USB connection mode exposes an RNDIS-only USB gadget (plus ADB), not a
+  CDC-NCM/ECM Ethernet interface. macOS ships CDC-NCM/ECM drivers but no RNDIS driver, so no USB
+  network interface appears, `usbAvailable` stays `false`, and pairing/connecting must use Wi-Fi.
+  An RNDIS driver would need a third-party kext or entitled DriverKit extension, which this app
+  does not install; Linux works through its built-in `rndis_host` driver. USB addresses stay
+  transient and are not written to the saved Wi-Fi endpoints file.
 - **The webcam appears as "OBS Virtual Camera".** A camera with its own name needs our own
   CoreMediaIO camera extension, which macOS only loads when signed by a paid Apple Developer
   account. The OBS extension is already signed, so this port feeds that one. For the same reason

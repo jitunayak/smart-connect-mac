@@ -239,7 +239,7 @@ sequenceDiagram
     participant D as smartconnectd
     Note over D: avahi-publish / mdns-sd _readyformdns._tcp and _readyfor._tcp
     rect rgb(225, 240, 255)
-    Note over P,D: USB connection mode (CDC-NCM link)
+    Note over P,D: USB connection mode (USB Ethernet: NCM/ECM or RNDIS)
     P->>D: _readyfor._tcp advert resolved, wss://PC:52020/readyfor/rdp
     P->>D: plaintext serviceId 1 action 1 + serviceId 19 cmd 0 (or sealed cmd 0)
     D->>P: cmd 1 invite (policies usb; reqId echoed)
@@ -576,12 +576,14 @@ Permissions and contents are covered in [Security](security.md#data-on-disk).
 - **One address for the media.** WebRTC candidates are limited to the address the phone's control
   connection already reached (`pcAddress`), because the phone tries every candidate it gets and
   spends its connection timeout on Docker, VPN and second-NIC addresses. This works the same over a
-  USB CDC-NCM/USB Ethernet link as over Wi-Fi.
+  USB Ethernet link (CDC-NCM/ECM or RNDIS) as over Wi-Fi.
 - **USB is another network path, not another protocol.** Smart Connect's USB connection mode
   exposes a private Ethernet link; the daemon reuses the same TLS control server, discovery frames
   and services, adding only USB NIC detection (`src/usb.rs`), `_readyfor._tcp`/`/readyfor/rdp`
-  discovery, `usb`-first invite policies and a transient USB endpoint store. macOS uses only
-  built-in CDC-NCM/ECM support and does not install RNDIS kexts or require `adb`.
+  discovery, `usb`-first invite policies and a transient USB endpoint store. Linux drives
+  CDC-NCM/ECM/RNDIS through kernel modules. macOS uses only built-in CDC-NCM/ECM support and does
+  not install RNDIS kexts or require `adb`; hardware testing showed stock phones expose an
+  RNDIS-only gadget, so USB mode cannot bring up a link on stock macOS there — use Wi-Fi.
 - **The GTK app uses blocking sockets on worker threads.** That keeps it free of tokio. Results
   reach the main loop through `async_channel` and `gio::spawn_blocking`, and notification rows are
   diffed by key so a half-typed reply survives frequent status updates.

@@ -3,10 +3,12 @@
 **Status in this project:** QR pairing, the pairing commit, and reconnect without a QR (PC dial-back
 over Wi-Fi, and Bluetooth LE wake) are implemented and verified on a device. Smart Connect's USB
 connection mode discovery (`_readyfor._tcp` and `/readyfor/rdp`) is implemented for Linux and macOS
-and was live-verified in the reference Linux investigation; the macOS path is not yet verified
-against a phone. The phone's "Connect" button path is implemented, but its last step (the PC
-answering on the socket the phone opened) is not yet verified. PIN pairing and cloud channels are
-not implemented.
+and was live-verified in the reference Linux investigation. On macOS, hardware verification showed
+a stock phone in USB connection mode exposes an RNDIS-only USB Ethernet function; macOS has no
+RNDIS driver, so it creates no USB network interface and the macOS USB path cannot complete with
+that phone (the CDC-NCM/ECM macOS path is untested on hardware). The phone's "Connect" button path
+is implemented, but its last step (the PC answering on the socket the phone opened) is not yet
+verified. PIN pairing and cloud channels are not implemented.
 
 **Implementation:** [`src/identity.rs`](../../src/identity.rs), [`src/invite.rs`](../../src/invite.rs),
 [`src/server.rs`](../../src/server.rs), [`src/pairing.rs`](../../src/pairing.rs),
@@ -390,11 +392,14 @@ device); it only stops the phone's discovery server.
 
 ### USB connection mode: `_readyfor._tcp` and `/readyfor/rdp`
 
-Smart Connect's **USB connection mode** is a USB CDC-NCM/ECM Ethernet link between the phone and
-the PC, not AOAP/`adb` tunneling or a separate control protocol (OBSERVED in the reference USB
-investigation; the stock Motorola NCM link uses `192.168.201.162/24` on the PC and
-`192.168.201.161/24` on the phone). Once the phone and PC can route IPv4 over that link, the phone
-uses the same `wss://<PC>:<wsPort>/readyfor/` control channel and services described on this page.
+Smart Connect's **USB connection mode** is a USB Ethernet link (CDC-NCM/ECM or RNDIS) between the
+phone and the PC, not AOAP/`adb` tunneling or a separate control protocol (OBSERVED in the
+reference USB investigation; documented stock NCM defaults are `192.168.201.162/24` on the PC and
+`192.168.201.161/24` on the phone). Stock phones have also been observed on macOS exposing only an
+RNDIS configuration (`RNDIS Communications Control` and `RNDIS Ethernet Data` interfaces, plus
+ADB) with no CDC-NCM/ECM interface (OBSERVED). Once the phone and PC can route IPv4 over that
+link, the phone uses the same `wss://<PC>:<wsPort>/readyfor/` control channel and services
+described on this page.
 
 #### `_readyfor._tcp` advert
 
@@ -450,7 +455,9 @@ policy set if no local USB policy is available), while Wi-Fi discovery carries o
 - Host USB NIC detection uses Linux sysfs/USB net drivers and macOS System Profiler plus
   `netstat`/`arp`/`ifconfig`/`ipconfig` (`src/usb.rs`). macOS supports built-in CDC-NCM/ECM
   interfaces; it has no bundled RNDIS driver, so RNDIS-only gadgets are not detected as USB
-  Ethernet. The macOS hardware path is not yet verified against a real phone.
+  Ethernet. Verified on a phone: a stock Motorola phone in USB connection mode enumerates
+  RNDIS-only, so stock macOS cannot bring up the link; the macOS CDC-NCM/ECM path remains
+  unverified on hardware, while Linux drives RNDIS via `rndis_host`.
 
 ### Discovery frame
 
@@ -701,8 +708,8 @@ BlueZ split it if the negotiated MTU is smaller (INFERRED).
   peripheral that advertises `0x5246` and only logs writes ([`src/ble.rs`](../../src/ble.rs));
   `--no-ble` turns it off.
 - **AOAP / `adb` data tunneling.** Not used for USB connection mode. Smart Connect's stock USB mode
-  exposes a CDC-NCM/ECM network link and the phone runs the normal TLS WebSocket control protocol
-  over it; this project needs no `adb` process, root access, or extra phone APK.
+  exposes a USB Ethernet link (CDC-NCM/ECM or RNDIS) and the phone runs the normal TLS WebSocket
+  control protocol over it; this project needs no `adb` process, root access, or extra phone APK.
 - **Cloud and other channels.** For each PC the phone records which channels reached it: 0 cloud
   broker, 1 and 7 Bluetooth, 2 accessory/USB, 3 Wi-Fi mDNS, 6 file station, 8 USB, 9 cloud push,
   10 peer-to-peer (OBSERVED). A PC first seen over Wi-Fi mDNS gets channel 3. Cloud channels need a

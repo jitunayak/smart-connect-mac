@@ -115,10 +115,12 @@ systemctl --user restart smartconnectd
 
 ## USB connection mode
 
-Status: implemented for Linux and macOS, but **not yet verified against a real phone from macOS**.
-Smart Connect's USB connection mode creates a USB CDC-NCM/ECM Ethernet link (not AOAP/`adb`); no
-root, extra phone APK or `adb` is needed, but the host must expose a wired USB network interface
-with a private IPv4 address.
+Status: implemented for Linux and for CDC-NCM/ECM USB Ethernet links; **verified on a phone that
+stock Smart Connect USB mode exposes RNDIS-only, which stock macOS cannot drive — so USB
+connection mode is unavailable on stock macOS with such a phone.** Smart Connect's USB connection
+mode creates a USB Ethernet link, either CDC-NCM/ECM or RNDIS (not AOAP/`adb`); no root, extra
+phone APK or `adb` is needed, but the host must expose a wired USB network interface with a
+private IPv4 address.
 
 - **`usbAvailable:false` / `usbInterface:null` in `smartconnectd status`, or
   `no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled`:**
@@ -130,10 +132,12 @@ with a private IPv4 address.
      `system_profiler -json -detailLevel full SPEthernetDataType` and **System Settings →
      Network**. The interface must have carrier and a private IPv4 address (stock NCM uses
      `192.168.201.162/24` for the PC and `192.168.201.161/24` for the phone).
-  3. macOS ships drivers for USB Ethernet/CDC-NCM/ECM adapters, **not RNDIS**. An RNDIS-only USB
-     gadget will not appear as a USB Ethernet interface on stock macOS, and this project does not
-     install kernel extensions or vendor drivers; use Wi-Fi for such a phone or an ECM/NCM-capable
-     connection. Linux supports RNDIS via `rndis_host`.
+  3. macOS ships drivers for USB Ethernet/CDC-NCM/ECM adapters, **not RNDIS**. Stock Motorola
+     phones in Smart Connect USB connection mode expose an RNDIS-only gadget (`RNDIS
+     Communications Control` / `RNDIS Ethernet Data`), which macOS does not bind to any network
+     interface — verified on a phone. This project does not install kernel extensions or vendor
+     drivers; pair and connect over Wi-Fi on macOS for such a phone. Linux supports RNDIS via
+     `rndis_host`.
   4. The daemon only considers wired USB interfaces with a private IPv4 address. An IPv6-only or
      unconfigured interface is not detected; fix DHCP/network settings or use `--ip` only for
      Wi-Fi/LAN addresses (`--ip` does not create a USB link).
