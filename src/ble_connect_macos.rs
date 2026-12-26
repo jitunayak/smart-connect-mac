@@ -19,12 +19,17 @@ use tokio::time::{Instant, timeout};
 use tracing::{debug, info, warn};
 
 use crate::discovery;
-use crate::server::Daemon;
+use crate::server::{Daemon, Transport};
 
 const HELP_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Finds the paired phone by its BLE advert and writes our invite to it. Returns a status message.
 pub async fn connect(daemon: &Daemon) -> Result<String> {
+    connect_for(daemon, Transport::Auto).await
+}
+
+/// Like [`connect`], scoping the BLE wake invite to `transport` (`Usb`, `Wifi`, or `Auto`).
+pub async fn connect_for(daemon: &Daemon, transport: Transport) -> Result<String> {
     let (key, ids) = {
         let pairing = daemon.pairing.lock().unwrap();
         let Some((_, phone)) = pairing.iter().next() else {
@@ -33,7 +38,7 @@ pub async fn connect(daemon: &Daemon) -> Result<String> {
         let ids: Vec<String> = pairing.iter().map(|(id, _)| id.clone()).collect();
         (phone.key.clone(), ids)
     };
-    let frame = discovery::sealed_invite(daemon, &key)?;
+    let frame = discovery::sealed_invite_for_transport(daemon, &key, transport)?;
     let helper = crate::platform::helper_binary("smartconnect-mac-helper");
     if !helper.is_file() {
         bail!("smartconnect-mac-helper not found; install the app bundle or set SMARTCONNECT_HELPER_BIN");
@@ -67,16 +72,12 @@ pub async fn connect(daemon: &Daemon) -> Result<String> {
         let _ = child.kill().await;
         bail!("phone not found over Bluetooth (advertising, in range, and Bluetooth on?)");
     }
-    // The helper drops the link; give the phone a moment to dial us over Wi-Fi.
-    let until = Instant::now() + Duration::from_secs(8);
-    while Instant::now() < until && !daemon.is_connected() {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    Ok(if daemon.is_connected() {
-        "connected (woke the phone over Bluetooth)".into()
+    // The helper drops the link; give the phone a moment to dial us.
+    if daemon.wait_connected(Duration::from_secs(8)).await || daemon.is_connected() {
+        Ok("connected (woke the phone over Bluetooth)".into())
     } else {
-        "invite sent over Bluetooth; the phone should connect in a moment".into()
-    })
+        Ok("invite sent over Bluetooth; the phone should connect in a moment".into())
+    }
 }
 
 /// CoreBluetooth reports power-on changes; the helper prints one JSON line per change. A wake is

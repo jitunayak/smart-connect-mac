@@ -19,7 +19,7 @@ use tracing::{debug, info, warn};
 
 use crate::discovery;
 use crate::identity;
-use crate::server::Daemon;
+use crate::server::{Daemon, Transport};
 
 const fn uuid16(x: u16) -> Uuid {
     Uuid::from_fields(x as u32, 0x0000, 0x1000, &[0x80, 0x00, 0x00, 0x80, 0x5f, 0x9b, 0x34, 0xfb])
@@ -32,6 +32,11 @@ const SCAN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Finds the paired phone by its BLE advert and writes our invite to it. Returns a status message.
 pub async fn connect(daemon: &Daemon) -> Result<String> {
+    connect_for(daemon, Transport::Auto).await
+}
+
+/// Like [`connect`], scoping the BLE wake invite to `transport` (`Usb`, `Wifi`, or `Auto`).
+pub async fn connect_for(daemon: &Daemon, transport: Transport) -> Result<String> {
     let session = bluer::Session::new().await.context("opening BlueZ session (is bluetoothd running?)")?;
     let adapter = session.default_adapter().await.context("no Bluetooth adapter")?;
     // Never change adapter state (powering it on can make BlueZ reconnect audio devices).
@@ -46,7 +51,7 @@ pub async fn connect(daemon: &Daemon) -> Result<String> {
         info!(%address, %phone, round, "ble: found the paired phone; connecting");
         let device = adapter.device(address)?;
         match connect_device(&device).await {
-            Ok(()) => return wake(daemon, &device, &phone).await,
+            Ok(()) => return wake(daemon, &device, &phone, transport).await,
             Err(e) => {
                 warn!(round, "ble: {e:#}");
                 last_err = Some(e);
@@ -109,21 +114,16 @@ async fn connect_device(device: &bluer::Device) -> Result<()> {
     bail!("couldn't connect to the phone over Bluetooth")
 }
 
-/// Writes the sealed invite, waits briefly for the phone to dial in over Wi-Fi, drops the LE link.
-async fn wake(daemon: &Daemon, device: &bluer::Device, phone: &str) -> Result<String> {
+/// Writes the sealed invite, waits briefly for the phone to dial in, drops the LE link.
+async fn wake(daemon: &Daemon, device: &bluer::Device, phone: &str, transport: Transport) -> Result<String> {
     let key = daemon.pairing.lock().unwrap().get(phone).map(|p| p.key.clone()).context("phone not paired")?;
-    let frame = discovery::sealed_invite(daemon, &key)?;
+    let frame = discovery::sealed_invite_for_transport(daemon, &key, transport)?;
     let result = write_invite(device, &frame).await;
-    // Give the phone a moment to dial us over Wi-Fi, then drop the LE link (Windows idles ~60 s; we don't need to).
-    if result.is_ok() {
-        let until = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < until && !daemon.is_connected() {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        }
-    }
+    // Give the phone a moment to dial us, then drop the LE link (Windows idles ~60 s; we don't need to).
+    let connected = if result.is_ok() { daemon.wait_connected(Duration::from_secs(8)).await } else { daemon.is_connected() };
     let _ = device.disconnect().await;
     result?;
-    Ok(if daemon.is_connected() {
+    Ok(if connected || daemon.is_connected() {
         "connected (woke the phone over Bluetooth)".into()
     } else {
         "invite sent over Bluetooth; the phone should connect in a moment".into()

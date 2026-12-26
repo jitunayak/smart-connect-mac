@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Parser;
 use tokio::net::TcpListener;
 use tracing::info;
@@ -130,9 +130,14 @@ async fn main() -> Result<()> {
     );
 
     let refresh_ips = args.ip.is_empty();
-    let ips = if refresh_ips { smartconnect::reconnect::detect_lan_ips()? } else { args.ip };
+    let usb_links = smartconnect::usb::detect_usb_links();
+    let ips = if refresh_ips {
+        smartconnect::reconnect::detect_lan_ips_with_links(&usb_links)?
+    } else {
+        args.ip
+    };
     if ips.is_empty() {
-        bail!("no LAN IPv4 address found; pass --ip");
+        info!("no active LAN or USB IPv4 address yet; waiting for Wi-Fi or USB cable");
     }
 
     let acceptor = server::tls_acceptor(&identity)?;
@@ -166,6 +171,7 @@ async fn main() -> Result<()> {
         ble_address,
     ));
     daemon.set_ble_wake(!args.no_ble_wake);
+    daemon.apply_usb_links(usb_links);
     if let Some(dir) = args.receive_dir.or_else(|| std::env::var_os("SMARTCONNECT_RECEIVE_DIR").map(PathBuf::from)) {
         if let Err(e) = daemon.set_receive_dir(dir) {
             tracing::warn!("receive folder: {e:#}");
@@ -208,6 +214,13 @@ async fn main() -> Result<()> {
         Ok(child) => Some(child),
         Err(e) => {
             tracing::warn!("mdns: not advertising, the phone's Connect button won't reach us: {e:#}");
+            None
+        }
+    };
+    let _usb_advert = match smartconnect::discovery::advertise_usb(&daemon.identity, args.port) {
+        Ok(child) => Some(child),
+        Err(e) => {
+            tracing::warn!("mdns: not advertising _readyfor._tcp for zero-BLE USB discovery: {e:#}");
             None
         }
     };

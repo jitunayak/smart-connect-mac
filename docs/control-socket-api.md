@@ -120,7 +120,8 @@ for line in watch:
 |---|---|---|---|
 | [`status`](#status) | plain | no | the status object |
 | [`subscribe`](#subscribe) | plain | no | the status object, then one per change (stream) |
-| [`connect`](#connect) | plain | no | `ok` + `message` |
+| [`connect`](#connect) | plain or JSON | no | `ok` + `message` |
+| `switch_transport` | JSON | no | `ok` + `message` |
 | [`disconnect`](#disconnect) | plain | yes (`ok:false` otherwise) | `ok` + `message` |
 | [`pair`](#pair) | plain | no | `ok` + `message` + `qr` |
 | [`set_receive_dir`](#set_receive_dir) | JSON | no | `ok` + `message` + `receiveDir` |
@@ -170,27 +171,66 @@ disconnects or the daemon stops.
 
 Connects to the paired phone now. This is the same as the Connect buttons in the front-ends.
 
+The plain word `connect` is `transport: "auto"`: USB first, then Wi-Fi, then Bluetooth LE. The JSON
+form accepts an optional `transport`:
+
+```json
+{ "cmd": "connect", "transport": "auto" }
+{ "cmd": "connect", "transport": "usb" }
+{ "cmd": "connect", "transport": "wifi" }
+```
+
+`transport` accepts `auto` (or `""`/omitted), `usb` (alias `cable`), and `wifi` (aliases `wi-fi`,
+`wlan`, `lan`), case-insensitive. Anything else returns
+`{"message":"unknown transport \"<x>\"","ok":false}`.
+
 1. Only one connect runs at a time; a second request waits for the running one (for example the
-   auto-reconnect loop's). If a session is up by then, the reply is
-   `{"message":"already connected","ok":true}`.
+   auto-reconnect loop's). If a session is up by then, plain/`auto` returns
+   `{"message":"already connected","ok":true}`; an explicit transport that is already active returns
+   `{"message":"already connected over usb","ok":true}` (or `wifi`).
 2. A previous user Disconnect is cleared, so automatic reconnects resume.
-3. For each phone address remembered from its mDNS advert, the daemon opens the phone's discovery
-   endpoint and pushes a sealed invite. On success the reply is
+3. For an explicit transport that differs from the active session, the daemon checks that the
+   target is usable (`no USB network interface detected; plug in phone with USB tethering or Smart
+   Connect USB enabled`, or `no Wi-Fi/LAN IPv4 address available to switch to`) and then closes the
+   old session with auto-reconnect suppressed for that manual switch, so only this request dials.
+4. In `auto` or `usb` mode, for each remembered USB endpoint the daemon dials the phone's discovery
+   endpoint and pushes a sealed invite whose `policies` list only `usb`. On success the reply is
+   `{"message":"invite sent over USB; the phone should connect in a moment","ok":true}`. If `usb`
+   is requested with no USB network interface, it fails with the `no USB network interface detected`
+   message above.
+5. In `auto` or `wifi` mode, for each phone address remembered from its mDNS advert, the daemon
+   opens the phone's discovery endpoint and pushes a sealed Wi-Fi invite. On success the reply is
    `{"message":"invite sent over Wi-Fi; the phone should connect in a moment","ok":true}`.
-4. Otherwise, unless the daemon runs with `--no-ble-wake` and only while the PC's Bluetooth is
+6. Otherwise, unless the daemon runs with `--no-ble-wake` and only while the PC's Bluetooth is
    already on, it scans Bluetooth LE for up to 30 s, connects to the phone (2 attempts of 12 s; if
-   both fail it rescans once), writes the invite, and waits up to 8 s for the phone to dial in. The
-   reply is then
+   both fail it rescans once), writes the invite (scoped to the same requested transport for `usb`
+   / `wifi`), and waits up to 8 s for the phone to dial in. The reply is then
    `{"message":"connected (woke the phone over Bluetooth)","ok":true}` or
    `{"message":"invite sent over Bluetooth; the phone should connect in a moment","ok":true}`.
-5. On failure it returns `{"message":"<reason>","ok":false}`, where the reason starts with what the
-   Wi-Fi attempt showed (`the phone's Smart Connect app is in the background` when the phone refused
-   the dial, else `the phone isn't reachable over Wi-Fi`) followed by the Bluetooth reason, listed in
-   [Troubleshooting](troubleshooting.md#the-phone-isnt-found-over-bluetooth). The daemon then keeps
-   retrying in the background (the auto-reconnect loop).
+7. On failure it returns `{"message":"<reason>","ok":false}`. The reason starts with what the
+   USB/Wi-Fi attempt showed (`the phone's Smart Connect app is in the background on USB`,
+   `the phone isn't reachable over USB`, `the phone isn't advertising mDNS over USB yet`,
+   `the phone's Smart Connect app is in the background`, or `the phone isn't reachable over Wi-Fi`)
+   followed by the Bluetooth reason, listed in
+   [Troubleshooting](troubleshooting.md#the-phone-isnt-found-over-bluetooth), or notes that
+   Bluetooth wake is off. Plain `connect` and JSON `connect` then keep retrying in the background
+   via the auto-reconnect loop.
+
+`switch_transport` uses the same request and behavior as JSON `connect` with a transport, but is
+intended for moving an active session between USB and Wi-Fi:
+
+```json
+{ "cmd": "switch_transport", "transport": "usb" }
+{ "cmd": "switch_transport", "transport": "wifi" }
+```
+
+On failure it returns `{"message":"<reason>","ok":false}` (including the checks above and
+`unknown transport "<x>"`) **without** starting an auto-reconnect loop. An unplugged USB cable is
+different: the daemon drops the USB session and keeps auto-reconnect active, trying USB first, then
+Wi-Fi, then Bluetooth LE.
 
 Allow at least 90 s for the reply. `ok:true` means the invite was delivered, and the phone then
-connects by itself. Watch `connected` in `status` or `subscribe` to see it happen.
+connects by itself. Watch `connected` and `transport` in `status` or `subscribe` to see it happen.
 
 ### `disconnect`
 
@@ -646,11 +686,20 @@ when unknown.
 | `unread` | int or null | Unread SMS/MMS count reported by the phone. |
 | `wallpaper` | string or null | Path of the phone's wallpaper image, with `?<md5>` appended so image widgets reload when it changes. Strip the suffix to open the file. |
 | `pairingQr` | string or null | Path of the current pairing QR (SVG). Rewritten in place with every new token. |
+| `pairingPayload` | string or null | Raw QR payload (`motorolardpconnection{…}`), so a native UI can draw the code itself. |
 | `pcAddress` | string or null | This PC's address on the phone's network: the local address of the last verified phone connection. `null` until the first one; kept after a disconnect. The stream host and the phone display offer the phone WebRTC candidates on this address only (unless `SMARTCONNECT_ICE_ADDRESSES` is set). |
 | `phoneAddress` | string or null | The phone's IP address on the last verified connection (the WebSocket peer). `null` until the first one; kept after a disconnect. `smartconnect-fex fetch-app-icons` pulls the app icons from this address. |
+| `transport` | string or null | Active session transport: `"usb"` or `"wifi"`. `null` while disconnected. |
+| `transportGeneration` | int | Monotonically increasing counter bumped whenever a session starts, switches or drops. |
+| `usbAvailable` | bool | Whether a wired USB network link (USB Ethernet / CDC-NCM/Ethernet) is currently detected on this host. |
+| `usbInterface` | string or null | Host network interface name of the preferred USB link (for example `en10` on macOS). |
+| `usbPcAddress` | string or null | Host IPv4 address on that USB link (for example `192.168.201.162`). |
+| `usbPhoneAddress` | string or null | Phone IPv4 address learned on the USB link, or the preferred candidate on the USB subnet (for example `192.168.201.161`). |
+| `usbSpeedMbps` | int or null | USB bus link speed in Mbps if the platform reports it (for example `480` or `5000`). |
 | `notifications` | array | Up to 30 recent phone notifications, newest first (see below). Kept in memory only. |
 | `receiveDir` | string or null | Folder where file shares and clipboard file clips from the phone are saved. Default `~/Downloads/Smart Connect`; changed with [`set_receive_dir`](#set_receive_dir), `--receive-dir` or `SMARTCONNECT_RECEIVE_DIR`. Persisted in `<state dir>/receive-dir`. |
 | `recentFiles` | array | Up to 40 recently received files, newest first, across regular shares and clipboard clips (see below). Kept in memory only. |
+| `dnd` | bool | Do Not Disturb: the phone is asked to stop pushing notifications to this PC. Saved in `<state dir>/dnd` and set with the JSON `dnd` command. |
 
 Each entry of `notifications`:
 
@@ -707,6 +756,9 @@ Message (in `messages`):
 | `message` | Commands | Cause |
 |---|---|---|
 | `unknown command "<x>"` | any | Unknown word, unknown `cmd`, or a JSON line without `cmd` (`<x>` is empty then). |
+| `unknown transport "<x>"` | `connect`, `switch_transport` | `transport` is not `auto`, `usb`/`cable` or `wifi`/`wi-fi`/`wlan`/`lan`. |
+| `no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled` | `connect` (`usb`), `switch_transport` (`usb`) | Requested USB transport but no USB Ethernet/CDC-NCM link is detected on the host. |
+| `no Wi-Fi/LAN IPv4 address available to switch to` | `connect` (`wifi`), `switch_transport` (`wifi`) | Requested Wi-Fi switch while connected, but the host has no non-USB private IPv4 address. |
 | `phone not connected` | `send`, `reply`, `sms_send`, `sms_mark_read` | No phone session. |
 | `not connected` | `disconnect` | No phone session. |
 | `send needs service and data` | `send` | `service` missing or not an integer, or `data` missing. |

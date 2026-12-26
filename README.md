@@ -32,8 +32,11 @@ The [development build](CHANGELOG.md#unreleased) also labels the Messages and Se
 
 ## Requirements
 
-You’ll need **macOS 13 or later**, a Motorola phone with **Smart Connect** and a shared Wi-Fi
-network. Both devices must be on the same subnet for discovery.
+You’ll need **macOS 13 or later** and a Motorola phone with **Smart Connect**. Connect the two
+over the same Wi-Fi network and subnet for discovery, or over USB using Smart Connect’s **USB
+connection mode** (a built-in CDC-NCM/ECM USB Ethernet link; RNDIS-only devices need a driver macOS
+does not ship). USB connection mode is implemented but has not yet been verified on a phone from
+macOS — see [feature status](#feature-status).
 
 ## Install
 
@@ -64,6 +67,15 @@ The app reconnects automatically after restarts and network drops. To reconnect 
 choose **Connect** in the menu-bar panel or on the Mac’s tile in the phone app.
 If the Mac stays offline, check Local Network access and make sure your network allows mDNS
 (UDP 5353) and inbound TCP 52020 on the Mac.
+
+**USB connection mode:** turn on **USB connection mode** in Smart Connect on the phone and connect
+it with a data-capable USB cable. The phone creates a private USB Ethernet link to the Mac; no root,
+`adb` or extra phone app is needed. The daemon advertises `_readyfor._tcp` and serves
+`/readyfor/rdp` on the same control port, detects USB Ethernet links automatically, orders USB
+ahead of Wi-Fi when reconnecting, and falls back to Wi-Fi/Bluetooth if the cable is unplugged. The
+**Phone** pane shows the USB interface, PC/phone addresses and link speed, with **Connect over
+USB**, **Switch to USB** and **Switch to Wi-Fi** actions. If no USB network interface appears, see
+[USB connection mode troubleshooting](docs/troubleshooting.md#usb-connection-mode).
 
 ## Interface tour
 
@@ -120,6 +132,8 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 | Pairing by QR code | ✅ | Scan a QR from the Smart Connect app. The Mac then appears in the phone's device list. |
 | Reconnect over Wi-Fi (mDNS) | ✅ | The phone's Connect button, and the daemon dialing the phone back. |
 | Automatic reconnect | ✅ | After drops, at startup and after a failed Connect, with the phone's app in the background or open. |
+| USB connection mode (CDC-NCM/Ethernet) | 🟡 | Detects USB Ethernet links, advertises `_readyfor._tcp`, serves `/readyfor/rdp`, includes `usb` before `wifi` in invites, prefers USB when reconnecting and fails over on unplug. No root or `adb`; macOS needs a built-in CDC-NCM/ECM USB Ethernet link (RNDIS-only devices are not supported). Implemented but not yet verified on a phone from macOS. |
+| Connect over USB / switch USB ↔ Wi-Fi | 🟡 | Control socket `connect`/`switch_transport` with `usb` or `wifi`, plus **Connect over USB**, **Switch to USB** and **Switch to Wi-Fi** in the macOS app. Same status/transport details as the row above. |
 | Bluetooth LE wake | 🟡 | A native helper advertises the ReadyFor GATT service and writes the wake frame, so a desktop Connect reaches a backgrounded Smart Connect app. |
 | Feature tiles for this Mac on the phone | ✅ | Screen share / Mobile desktop, App streaming, Clipboard sync, PC lock and Hotspot are advertised by default. |
 
@@ -285,6 +299,10 @@ state folder for details.
   pairing another.
 - **Cross Control and phone-as-a-display are not implemented on macOS.** Those features live in
   the Linux project. The tiles can still be advertised (they time out on the phone).
+- **USB connection mode is implemented but unverified on macOS hardware here.** macOS only
+  drives USB Ethernet/CDC-NCM/ECM adapters built into the OS; phones that expose only RNDIS need a
+  vendor kext or a kernel extension, which this app does not install. USB addresses stay transient
+  and are not written to the saved Wi-Fi endpoints file.
 - **The webcam appears as "OBS Virtual Camera".** A camera with its own name needs our own
   CoreMediaIO camera extension, which macOS only loads when signed by a paid Apple Developer
   account. The OBS extension is already signed, so this port feeds that one. For the same reason
@@ -331,8 +349,9 @@ architecture (with `--install` copying it to `/Applications`).
 ## How it works
 
 The Swift menu-bar app wraps the Rust daemon shared with the [Linux project](#credits).
-The phone connects to `smartconnectd` over a TLS WebSocket, exactly as it would to the Windows app.
-The daemon handles pairing, notifications, clipboard, SMS and phone status itself, and drives the
+The phone connects to `smartconnectd` over a TLS WebSocket, exactly as it would to the Windows app —
+over Wi-Fi, or over the private network link created by Smart Connect's USB connection mode. The
+daemon handles pairing, notifications, clipboard, SMS and phone status itself, and drives the
 feature tiles. The menu-bar app talks to the daemon over a local control socket and hosts the
 WebRTC streams in `WKWebView`s. A Swift helper handles the pasteboard, Bluetooth LE and screen locking.
 

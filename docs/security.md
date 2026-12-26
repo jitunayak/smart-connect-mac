@@ -32,8 +32,8 @@ security the phone offers, which limits what this project can change.
 
 | Direction | What | Protection |
 |---|---|---|
-| Inbound TCP 52020 (`--port`), **all interfaces** | TLS WebSocket for pairing, sessions (`/readyfor/`) and Connect-button triggers (`/readyfor/mdns`). | TLS 1.2/1.3 (rustls). A session needs a valid pairing token or a known phone id (see below). |
-| mDNS advert (`_readyformdns._tcp` via avahi) | TXT records: this run's salted device id, the PC name (`--name`), the certificate fingerprint (hex), static type fields, a timestamp. | Public on the LAN by design. The fingerprint is stable, so the PC can be recognised on the network across restarts. |
+| Inbound TCP 52020 (`--port`), **all interfaces** | TLS WebSocket for pairing, sessions (`/readyfor/`), Connect-button triggers (`/readyfor/mdns`) and USB connection mode discovery (`/readyfor/rdp`). | TLS 1.2/1.3 (rustls). A session needs a valid pairing token or a known phone id (see below). `/readyfor/rdp` only answers ids of already-paired phones. |
+| mDNS advert (`_readyformdns._tcp` and `_readyfor._tcp` via avahi/Bonjour) | TXT records: this run's salted device id, the PC name (`--name`), the certificate fingerprint (hex), static type fields, a timestamp. `_readyfor._tcp` is the USB discovery advert and is registered unconditionally. | Public on the LAN by design. The fingerprint is stable, so the PC can be recognised on the network across restarts. |
 | Outbound TCP to the phone's discovery port | One sealed invite when reconnecting over Wi-Fi. | AES-256-GCM sealing with the per-pair key. The phone's TLS certificate is throwaway and isn't checked. |
 | Bluetooth LE (Connect wake) | The PC scans, connects to the phone as a GATT central, writes one sealed invite and disconnects. | The same AES-GCM sealing. The adapter's power state is never changed. |
 | Bluetooth LE peripheral (only without `--no-ble`) | Advertises service 0x5246 with this run's device id. The GATT server only logs writes. Also powers the adapter on at startup. | Experimental and not needed. The systemd unit passes `--no-ble`. |
@@ -130,7 +130,7 @@ tightens them when it rewrites files left by older versions.
 | `paired.json` | 0600 | Per paired phone: its name, its stable id, our per-pair key and the phone's key | **Secret.** |
 | `pairing-qr.svg` | 0600 | The current pairing QR, with a live token | **Sensitive while the token is valid.** |
 | `identity.json` | 0600 | This PC's ids and display name | Identifying, not secret. |
-| `phone-endpoints.json` | 0600 | The phone's last LAN address and discovery port | Personal (network info). |
+| `phone-endpoints.json` | 0600 | The phone's last LAN address and discovery port (USB endpoints are transient and never written here) | Personal (network info). |
 | `sms-cache.json` | 0600 | Local backup of messages and contact names from the phone's SMS store | **Personal.** Message bodies, phone numbers and contact names. Delete it to clear the local backup. |
 | `sessions/*.jsonl` | 0600, in a 0700 directory | Frame logs, only written with `--session-log` (see [below](#session-logs)) | **Personal**, with secrets redacted. |
 | `cert.pem` | umask (0644) | The public certificate | Public. |

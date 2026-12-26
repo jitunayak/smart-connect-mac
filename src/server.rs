@@ -5,7 +5,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::{self, ServerConfig};
@@ -50,6 +50,48 @@ const PEER_SILENCE_LIMIT: Duration = Duration::from_secs(70);
 /// anywhere). Dropping the link lets the phone reconnect and both sides rebuild.
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Preferred or active link transport between this PC and the phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Auto,
+    Usb,
+    Wifi,
+}
+
+impl Transport {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Usb => "usb",
+            Self::Wifi => "wifi",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Some(Self::Auto),
+            "usb" | "cable" => Some(Self::Usb),
+            "wifi" | "wi-fi" | "wlan" | "lan" => Some(Self::Wifi),
+            _ => None,
+        }
+    }
+}
+
+/// Summary of what changed after re-scanning host USB interfaces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UsbChange {
+    pub changed: bool,
+    pub plugged_in: bool,
+    pub unplugged_active_usb: bool,
+}
+
+struct ActiveSession {
+    id: u64,
+    transport: Transport,
+    local_ip: Option<IpAddr>,
+    kick: Arc<tokio::sync::Notify>,
+}
+
 pub struct QrOutput {
     pub invert: bool,
     pub svg_path: PathBuf,
@@ -62,12 +104,17 @@ pub struct Daemon {
     pub ws_port: u16,
     /// LAN addresses put in invites; refreshed by `reconnect::watch_system` when not pinned by `--ip`.
     ips: Mutex<Vec<IpAddr>>,
+    /// Active USB NCM/RNDIS links (`usb::detect_usb_links`), kept separate from persisted Wi-Fi state.
+    usb_links: Mutex<Vec<crate::usb::UsbLink>>,
+    /// When USB interfaces were last rescanned on demand (throttles per-connection refreshes).
+    usb_scan_at: Mutex<Option<Instant>>,
     pub token_ttl: Duration,
     pub qr: QrOutput,
     pub session_dir: PathBuf,
     /// The PC's Bluetooth MAC to advertise in the QR's `bleAddress` (None if BLE is off).
     pub ble_address: Option<String>,
     pub clipboard: Arc<LocalClipboard>,
+    invite_notify: tokio::sync::Notify,
     /// Phone photo gallery over File Station service 168 (NFSv3 + custom gallery procedures).
     pub gallery: crate::gallery::GalleryHub,
     receive_dir: Mutex<PathBuf>,
@@ -76,8 +123,13 @@ pub struct Daemon {
     dnd: AtomicBool,
     dnd_config: PathBuf,
     active_sessions: AtomicUsize,
-    /// Last seen `/readyfor/mdns` endpoint per paired phone (from its mDNS advert).
+    next_session_id: AtomicU64,
+    active_session: Mutex<Option<ActiveSession>>,
+    connected_tx: watch::Sender<bool>,
+    /// Last seen Wi-Fi `/readyfor/mdns` endpoint per paired phone (persisted in `phone-endpoints.json`).
     phone_mdns: Mutex<HashMap<String, SocketAddr>>,
+    /// Ephemeral USB `/readyfor/mdns` endpoint per paired phone (never persisted to disk).
+    phone_usb_mdns: Mutex<HashMap<String, SocketAddr>>,
     endpoints_path: PathBuf,
     /// When the phone last closed a session itself (e.g. the user tapped Disconnect).
     /// Set by an explicit Disconnect (phone `cmd 6` or desktop); cleared by any Connect. While set,
@@ -90,13 +142,16 @@ pub struct Daemon {
     reconnect_nudge: tokio::sync::Notify,
     /// One connect attempt at a time (desktop button, CLI and the loop share BlueZ).
     pub(crate) connect_lock: tokio::sync::Mutex<()>,
+    /// Set while an explicit transport switch is closing the old session so its teardown does not
+    /// start a competing auto-reconnect loop; consumed by `end_session` or `begin_session`.
+    suppress_auto_reconnect: std::sync::atomic::AtomicBool,
     /// Whether Connect may wake a backgrounded phone over Bluetooth LE (`--no-ble-wake` turns it off).
     ble_wake: std::sync::atomic::AtomicBool,
-    /// The paired phone's last LAN address (from its session or mDNS advert), for presence probes.
+    /// The paired phone's last Wi-Fi LAN address (never overwritten by transient USB IPs).
     phone_ip: Mutex<Option<IpAddr>>,
+    /// The paired phone's last USB address while tethered, for USB presence probes.
+    usb_phone_ip: Mutex<Option<IpAddr>>,
     pub status: StatusHub,
-    /// Desktop-side Disconnect: ends the active session.
-    kick: tokio::sync::Notify,
     /// Messages for the phone from desktop-side features (notification clicks…).
     pub to_phone: broadcast::Sender<PhoneCommand>,
     /// Every frame from the phone as (serviceId, data), for desktop clients (`watch`), e.g. the
@@ -141,28 +196,36 @@ impl Daemon {
             invite: Mutex::new(None),
             ws_port,
             ips: Mutex::new(ips),
+            usb_links: Mutex::new(Vec::new()),
+            usb_scan_at: Mutex::new(None),
             token_ttl,
             qr,
             session_dir,
             ble_address,
             clipboard: LocalClipboard::new(),
+            invite_notify: tokio::sync::Notify::new(),
             gallery: crate::gallery::GalleryHub::default(),
             receive_dir: Mutex::new(receive_dir),
             receive_dir_config,
             dnd: AtomicBool::new(dnd),
             dnd_config,
             active_sessions: AtomicUsize::new(0),
+            next_session_id: AtomicU64::new(0),
+            active_session: Mutex::new(None),
+            connected_tx: watch::channel(false).0,
             phone_mdns: Mutex::new(endpoints),
+            phone_usb_mdns: Mutex::new(HashMap::new()),
             endpoints_path,
             user_disconnected: std::sync::atomic::AtomicBool::new(false),
             phone_said_bye: std::sync::atomic::AtomicBool::new(false),
             reconnecting: std::sync::atomic::AtomicBool::new(false),
             reconnect_nudge: tokio::sync::Notify::new(),
             connect_lock: tokio::sync::Mutex::new(()),
+            suppress_auto_reconnect: std::sync::atomic::AtomicBool::new(false),
             ble_wake: std::sync::atomic::AtomicBool::new(true),
             phone_ip: Mutex::new(phone_ip),
+            usb_phone_ip: Mutex::new(None),
             status,
-            kick: tokio::sync::Notify::new(),
             to_phone: broadcast::channel(32).0,
             from_phone: broadcast::channel(256).0,
             notifier: std::sync::OnceLock::new(),
@@ -180,7 +243,7 @@ impl Daemon {
     /// token; the TTL here is configurable because only the PC enforces it.
     pub async fn invite_loop(self: Arc<Self>) {
         loop {
-            {
+            let next_expiry = {
                 let mut slot = self.invite.lock().unwrap();
                 let idle = self.active_sessions.load(Ordering::SeqCst) == 0;
                 let needs_new = match slot.as_ref() {
@@ -188,14 +251,23 @@ impl Daemon {
                     Some(inv) => Instant::now() >= inv.expires,
                 };
                 if needs_new {
-                    let inv = Invite::new(self.ws_port, self.ips(), self.token_ttl);
+                    let inv = self.new_invite(self.token_ttl);
                     if let Err(e) = self.show_qr(&inv) {
                         warn!("rendering QR failed: {e:#}");
                     }
                     *slot = Some(inv);
                 }
+                slot.as_ref().map(|inv| inv.expires.saturating_duration_since(Instant::now()))
+            };
+            match next_expiry {
+                Some(wait) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = self.invite_notify.notified() => {}
+                    }
+                }
+                None => self.invite_notify.notified().await,
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
@@ -218,6 +290,16 @@ impl Daemon {
         self.active_sessions.load(Ordering::SeqCst) > 0
     }
 
+    /// Waits up to `max_wait` for a phone session to become active; returns current state.
+    pub(crate) async fn wait_connected(&self, max_wait: Duration) -> bool {
+        if self.is_connected() {
+            return true;
+        }
+        let mut rx = self.connected_tx.subscribe();
+        let _ = tokio::time::timeout(max_wait, rx.wait_for(|&c| c)).await;
+        self.is_connected()
+    }
+
     /// Whether the daemon may reconnect on its own: not connected, and the user didn't disconnect.
     pub fn should_dial_back(&self) -> bool {
         !self.is_connected() && !self.user_disconnected.load(Ordering::SeqCst)
@@ -225,12 +307,121 @@ impl Daemon {
 
     /// Desktop-side Disconnect: close the session; stay disconnected until the user connects again.
     pub fn disconnect(&self) -> bool {
-        if !self.is_connected() {
+        let kick = self.active_session.lock().unwrap().as_ref().map(|s| s.kick.clone());
+        let Some(kick) = kick else {
             return false;
-        }
+        };
         self.user_disconnected.store(true, Ordering::SeqCst);
-        self.kick.notify_waiters();
+        kick.notify_waiters();
         true
+    }
+
+    /// Ends any active session so the reconnect loop can bring up another link (e.g. after a USB
+    /// unplug), without marking the session as user-disconnected.
+    pub fn drop_active_for_switch(&self) -> bool {
+        self.drop_active(false)
+    }
+
+    /// Ends the active session for an explicit `connect`/`switch_transport` attempt. The caller
+    /// owns the follow-up dial, so the old session's teardown must not start a competing
+    /// auto-reconnect loop of its own.
+    pub fn drop_active_for_manual_switch(&self) -> bool {
+        self.drop_active(true)
+    }
+
+    fn drop_active(&self, manual_switch: bool) -> bool {
+        let guard = self.active_session.lock().unwrap();
+        let Some(kick) = guard.as_ref().map(|s| s.kick.clone()) else {
+            return false;
+        };
+        if manual_switch {
+            self.suppress_auto_reconnect.store(true, Ordering::SeqCst);
+        }
+        // Notify while still holding the lock so `end_session` can't consume the suppression flag
+        // before we set it.
+        kick.notify_waiters();
+        true
+    }
+
+    pub fn active_transport(&self) -> Option<Transport> {
+        self.active_session.lock().unwrap().as_ref().map(|s| s.transport)
+    }
+
+    /// Refreshes USB links on demand when a peer/local address doesn't match the cached links, so
+    /// a connection or mDNS advert that races the periodic scan is still classified as USB (and
+    /// never persisted as a Wi-Fi endpoint). Throttled to avoid spawning a scan per packet.
+    pub async fn ensure_usb_links_for(&self, local_ip: Option<IpAddr>, peer_ip: IpAddr) {
+        {
+            let links = self.usb_links.lock().unwrap();
+            if crate::usb::is_usb_ip(peer_ip, &links)
+                || local_ip.is_some_and(|ip| crate::usb::is_usb_ip(ip, &links))
+            {
+                return;
+            }
+        }
+        {
+            let now = Instant::now();
+            let mut last = self.usb_scan_at.lock().unwrap();
+            if last.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_secs(1)) {
+                return;
+            }
+            *last = Some(now);
+        }
+        let Ok(links) = tokio::task::spawn_blocking(crate::usb::detect_usb_links).await else { return };
+        self.apply_usb_links(links);
+    }
+
+    fn begin_session(&self, transport: Transport, local_ip: Option<IpAddr>) -> (u64, Arc<tokio::sync::Notify>) {
+        let id = self.next_session_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let kick = Arc::new(tokio::sync::Notify::new());
+        // A new session supersedes any pending manual-switch suppression from the old one.
+        self.suppress_auto_reconnect.store(false, Ordering::SeqCst);
+        let prev = self.active_session.lock().unwrap().replace(ActiveSession {
+            id,
+            transport,
+            local_ip,
+            kick: kick.clone(),
+        });
+        if let Some(old) = prev {
+            old.kick.notify_waiters();
+        }
+        if self.active_sessions.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = self.connected_tx.send(true);
+        }
+        (id, kick)
+    }
+
+    fn end_session(self: &Arc<Self>, id: u64, peer: SocketAddr) {
+        let remaining = self.active_sessions.fetch_sub(1, Ordering::SeqCst).saturating_sub(1);
+        let was_current = {
+            let mut guard = self.active_session.lock().unwrap();
+            let matches = guard.as_ref().is_some_and(|s| s.id == id);
+            if matches {
+                *guard = None;
+            }
+            matches
+        };
+        if was_current && remaining == 0 {
+            let _ = self.connected_tx.send(false);
+            self.invite_notify.notify_one();
+            self.status.update(|s| {
+                s.connected = false;
+                s.transport = None;
+                s.transport_generation = s.transport_generation.saturating_add(1);
+            });
+            crate::gallery::on_session_ended(self);
+            if self.phone_said_bye.load(Ordering::SeqCst) {
+                // svc 0 cmd 6: the user tapped Disconnect on the phone.
+                self.user_disconnected.store(true, Ordering::SeqCst);
+                info!(%peer, "phone disconnected on the user's request; not reconnecting");
+            } else if self.should_dial_back()
+                && !self.suppress_auto_reconnect.swap(false, Ordering::SeqCst)
+            {
+                self.spawn_auto_reconnect("session dropped");
+            }
+            // Clear any stale suppression even if a bye left it set.
+            self.suppress_auto_reconnect.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Keeps the link up: after an unexpected drop (or at startup) retry Connect — Wi-Fi, then
@@ -266,9 +457,181 @@ impl Daemon {
         self.reconnect_nudge.notified().await
     }
 
-    /// LAN addresses for invites.
+    /// Invite addresses filtered by transport policy (`Usb` = only USB NICs, `Wifi` = only non-USB
+    /// LAN IPs, `Auto` = USB IPs first followed by Wi-Fi/LAN IPs).
+    pub fn ips_for_transport(&self, transport: Transport) -> Vec<IpAddr> {
+        let links = self.usb_links.lock().unwrap().clone();
+        let all_ips = self.ips.lock().unwrap().clone();
+        let usb_ips: Vec<IpAddr> = links.iter().map(|l| IpAddr::V4(l.local_ip)).collect();
+        let is_usb_addr = |ip: &IpAddr| crate::usb::is_usb_ip(*ip, &links);
+        let mut out = Vec::new();
+        let mut push_uniq = |ip: IpAddr| {
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        };
+        match transport {
+            Transport::Usb => {
+                for ip in usb_ips {
+                    push_uniq(ip);
+                }
+            }
+            Transport::Wifi => {
+                for ip in all_ips {
+                    if !is_usb_addr(&ip) {
+                        push_uniq(ip);
+                    }
+                }
+            }
+            Transport::Auto => {
+                for ip in usb_ips {
+                    push_uniq(ip);
+                }
+                for ip in all_ips {
+                    push_uniq(ip);
+                }
+            }
+        }
+        out
+    }
+
+    /// Splits current local IPs into `(wifi_ips, usb_ips)` scoped to `transport`.
+    pub fn policy_ips(&self, transport: Transport) -> (Vec<IpAddr>, Vec<IpAddr>) {
+        let links = self.usb_links.lock().unwrap().clone();
+        let all_ips = self.ips.lock().unwrap().clone();
+        let mut usb_ips = Vec::new();
+        for link in &links {
+            let ip = IpAddr::V4(link.local_ip);
+            if !usb_ips.contains(&ip) {
+                usb_ips.push(ip);
+            }
+        }
+        let mut wifi_ips = Vec::new();
+        for ip in all_ips {
+            if !crate::usb::is_usb_ip(ip, &links) && !wifi_ips.contains(&ip) {
+                wifi_ips.push(ip);
+            }
+        }
+        match transport {
+            Transport::Usb => (Vec::new(), usb_ips),
+            Transport::Wifi => (wifi_ips, Vec::new()),
+            Transport::Auto => (wifi_ips, usb_ips),
+        }
+    }
+
+    fn new_invite(&self, ttl: Duration) -> Invite {
+        let (wifi_ips, usb_ips) = self.policy_ips(Transport::Auto);
+        Invite::new(self.ws_port, wifi_ips, ttl).with_usb_ips(usb_ips)
+    }
+
+    pub fn usb_links(&self) -> Vec<crate::usb::UsbLink> {
+        self.usb_links.lock().unwrap().clone()
+    }
+
+    /// Updates detected USB links and status fields; detects fresh plug-in or active-USB unplug.
+    pub fn apply_usb_links(&self, links: Vec<crate::usb::UsbLink>) -> UsbChange {
+        let prev = {
+            let mut guard = self.usb_links.lock().unwrap();
+            if *guard == links {
+                return UsbChange::default();
+            }
+            std::mem::replace(&mut *guard, links.clone())
+        };
+        let now_avail = !links.is_empty();
+        // Compare only the USB local IPv4 addresses (what invite `policies` actually carries) so a
+        // neighbor/speed refresh doesn't invalidate a QR the user may be scanning right now.
+        let prev_addrs: Vec<_> = {
+            let mut v: Vec<_> = prev.iter().map(|l| l.local_ip).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let next_addrs: Vec<_> = {
+            let mut v: Vec<_> = links.iter().map(|l| l.local_ip).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let policy_changed = prev_addrs != next_addrs;
+        let plugged_in = links.iter().any(|l| !prev.iter().any(|p| p.local_ip == l.local_ip));
+        if links.is_empty() {
+            self.phone_usb_mdns.lock().unwrap().clear();
+            *self.usb_phone_ip.lock().unwrap() = None;
+        } else {
+            self.phone_usb_mdns.lock().unwrap().retain(|_, a| crate::usb::is_usb_ip(a.ip(), &links));
+            let mut usb_ip = self.usb_phone_ip.lock().unwrap();
+            if usb_ip.is_some_and(|ip| !crate::usb::is_usb_ip(ip, &links)) {
+                *usb_ip = None;
+            }
+        }
+        let active_usb_lost = {
+            let guard = self.active_session.lock().unwrap();
+            match guard.as_ref() {
+                Some(s) if s.transport == Transport::Usb => match s.local_ip {
+                    Some(ip) => !crate::usb::is_usb_ip(ip, &links),
+                    None => !now_avail,
+                },
+                _ => false,
+            }
+        };
+        let best = crate::usb::best_link(&links);
+        let iface = best.map(|l| l.iface.clone());
+        let pc_addr = best.map(|l| l.local_ip.to_string());
+        // Keep the peer IP learned from a real session/advert if it is still on a USB link, rather
+        // than letting a periodic scan fall back to a generic subnet candidate and flicker.
+        let learned_phone = self.usb_phone_ip.lock().unwrap().filter(|ip| crate::usb::is_usb_ip(*ip, &links));
+        let phone_addr = learned_phone
+            .map(|ip| ip.to_string())
+            .or_else(|| best.and_then(|l| l.candidate_phone_ips().into_iter().next().map(|ip| ip.to_string())));
+        let speed = best.and_then(|l| l.speed_mbps);
+        self.status.update_if(|s| {
+            let diff = s.usb_available != now_avail
+                || s.usb_interface != iface
+                || s.usb_pc_address != pc_addr
+                || s.usb_phone_address != phone_addr
+                || s.usb_speed_mbps != speed;
+            if diff {
+                s.usb_available = now_avail;
+                s.usb_interface = iface;
+                s.usb_pc_address = pc_addr;
+                s.usb_phone_address = phone_addr;
+                s.usb_speed_mbps = speed;
+            }
+            diff
+        });
+        // A pending QR/invite embeds the policy list, so refresh it when USB addresses change.
+        if policy_changed && !self.is_connected() {
+            let invalidated = self.invite.lock().unwrap().take().is_some();
+            if invalidated {
+                self.invite_notify.notify_one();
+            }
+        }
+        UsbChange {
+            changed: true,
+            plugged_in,
+            unplugged_active_usb: active_usb_lost,
+        }
+    }
+
+    pub fn classify_session_transport(&self, local_ip: Option<IpAddr>, peer_ip: IpAddr) -> Transport {
+        let links = self.usb_links.lock().unwrap();
+        if crate::usb::is_usb_ip(peer_ip, &links)
+            || local_ip.is_some_and(|ip| crate::usb::is_usb_ip(ip, &links))
+        {
+            Transport::Usb
+        } else {
+            Transport::Wifi
+        }
+    }
+
+    /// LAN addresses for invites (USB IPs prioritized first when present).
     pub fn ips(&self) -> Vec<IpAddr> {
-        self.ips.lock().unwrap().clone()
+        let out = self.ips_for_transport(Transport::Auto);
+        if out.is_empty() {
+            self.ips.lock().unwrap().clone()
+        } else {
+            out
+        }
     }
 
     /// Replaces the invite addresses (the PC moved networks); returns whether they changed. A
@@ -283,6 +646,7 @@ impl Daemon {
         drop(cur);
         if !self.is_connected() {
             *self.invite.lock().unwrap() = None;
+            self.invite_notify.notify_one();
         }
         true
     }
@@ -295,9 +659,38 @@ impl Daemon {
         self.ble_wake.load(Ordering::SeqCst)
     }
 
-    /// The paired phone's last known LAN address.
+    /// The paired phone's last known LAN address (USB preferred when active).
     pub fn phone_ip(&self) -> Option<IpAddr> {
-        *self.phone_ip.lock().unwrap()
+        self.usb_phone_ip.lock().unwrap().or_else(|| *self.phone_ip.lock().unwrap())
+    }
+
+    /// Candidate phone IPs for periodic reachability checks, paired with their transport.
+    pub fn phone_ips_to_probe(&self) -> Vec<(Transport, IpAddr)> {
+        let mut out = Vec::new();
+        let links = self.usb_links.lock().unwrap().clone();
+        if let Some(ip) = *self.usb_phone_ip.lock().unwrap() {
+            if crate::usb::is_usb_ip(ip, &links) {
+                out.push((Transport::Usb, ip));
+            }
+        }
+        for link in &links {
+            for candidate in link.candidate_phone_ips() {
+                let ip = IpAddr::V4(candidate);
+                if !out.iter().any(|(_, existing)| *existing == ip) {
+                    out.push((Transport::Usb, ip));
+                }
+            }
+        }
+        if let Some(ip) = *self.phone_ip.lock().unwrap() {
+            if !out.iter().any(|(_, existing)| *existing == ip) {
+                out.push((Transport::Wifi, ip));
+            }
+        }
+        out
+    }
+
+    pub fn has_unresolved_usb_neighbor(&self) -> bool {
+        self.usb_links.lock().unwrap().iter().any(|l| l.neighbor_ip.is_none())
     }
 
     /// The folder files sent from the phone are saved into.
@@ -345,9 +738,48 @@ impl Daemon {
         on
     }
 
-    /// Records where the phone was last seen. A remembered `/readyfor/mdns` endpoint on another
-    /// address (DHCP gave the phone a new lease) moves with it, keeping its port.
+    /// Records where the phone was last seen without letting transient USB IPs overwrite Wi-Fi state.
     pub fn remember_phone_ip(&self, phone: &str, ip: IpAddr) {
+        let usb = {
+            let mut links = self.usb_links.lock().unwrap();
+            let mut matched = false;
+            if let IpAddr::V4(v4) = ip {
+                for l in links.iter_mut() {
+                    if l.local_ip == v4 || l.gateway_ip == Some(v4) || l.neighbor_ip == Some(v4) || l.contains_ip(ip) {
+                        matched = true;
+                        if l.local_ip != v4 && l.neighbor_ip.is_none() {
+                            l.neighbor_ip = Some(v4);
+                        }
+                        break;
+                    }
+                }
+            } else {
+                matched = crate::usb::is_usb_ip(ip, &links);
+            }
+            matched
+        };
+        if usb {
+            *self.usb_phone_ip.lock().unwrap() = Some(ip);
+            let addr = ip.to_string();
+            self.status.update_if(|s| {
+                if !s.usb_available || s.usb_phone_address.as_deref() == Some(addr.as_str()) {
+                    return false;
+                }
+                s.usb_phone_address = Some(addr);
+                true
+            });
+            let moved = self
+                .phone_usb_mdns
+                .lock()
+                .unwrap()
+                .get(phone)
+                .filter(|a| a.ip() != ip)
+                .map(|a| SocketAddr::new(ip, a.port()));
+            if let Some(addr) = moved {
+                self.remember_phone_mdns(phone, addr);
+            }
+            return;
+        }
         *self.phone_ip.lock().unwrap() = Some(ip);
         let moved = self.phone_mdns.lock().unwrap().get(phone).filter(|a| a.ip() != ip).map(|a| SocketAddr::new(ip, a.port()));
         if let Some(addr) = moved {
@@ -357,9 +789,10 @@ impl Daemon {
 
     /// Fresh invite + QR for pairing (another) phone; returns the SVG path.
     pub fn new_pairing_qr(&self) -> Result<String> {
-        let inv = Invite::new(self.ws_port, self.ips(), self.token_ttl);
+        let inv = self.new_invite(self.token_ttl);
         self.show_qr(&inv)?;
         *self.invite.lock().unwrap() = Some(inv);
+        self.invite_notify.notify_one();
         let path = self.qr.svg_path.display().to_string();
         self.status.update(|s| {
             s.pairing_qr = Some(path.clone());
@@ -372,11 +805,39 @@ impl Daemon {
         self.user_disconnected.store(false, Ordering::SeqCst);
     }
 
-    pub fn known_phone_endpoints(&self) -> Vec<(String, SocketAddr)> {
+    pub fn known_usb_endpoints(&self) -> Vec<(String, SocketAddr)> {
+        self.phone_usb_mdns.lock().unwrap().iter().map(|(p, a)| (p.clone(), *a)).collect()
+    }
+
+    pub fn known_wifi_endpoints(&self) -> Vec<(String, SocketAddr)> {
         self.phone_mdns.lock().unwrap().iter().map(|(p, a)| (p.clone(), *a)).collect()
     }
 
+    /// Known `/readyfor/mdns` endpoints, ordered USB first then persisted Wi-Fi.
+    pub fn known_phone_endpoints(&self) -> Vec<(String, SocketAddr)> {
+        let mut out = self.known_usb_endpoints();
+        out.extend(self.known_wifi_endpoints());
+        out
+    }
+
     pub fn remember_phone_mdns(&self, phone: &str, addr: SocketAddr) {
+        let usb = {
+            let links = self.usb_links.lock().unwrap();
+            crate::usb::is_usb_ip(addr.ip(), &links)
+        };
+        if usb {
+            *self.usb_phone_ip.lock().unwrap() = Some(addr.ip());
+            self.phone_usb_mdns.lock().unwrap().insert(phone.to_owned(), addr);
+            let display = addr.ip().to_string();
+            self.status.update_if(|s| {
+                if !s.usb_available || s.usb_phone_address.as_deref() == Some(display.as_str()) {
+                    return false;
+                }
+                s.usb_phone_address = Some(display);
+                true
+            });
+            return;
+        }
         *self.phone_ip.lock().unwrap() = Some(addr.ip());
         let mut map = self.phone_mdns.lock().unwrap();
         if map.insert(phone.to_owned(), addr) != Some(addr) {
@@ -391,7 +852,8 @@ impl Daemon {
         let mut slot = self.invite.lock().unwrap();
         let fresh = matches!(slot.as_ref(), Some(inv) if inv.expires > Instant::now() + Duration::from_secs(60));
         if !fresh {
-            *slot = Some(Invite::new(self.ws_port, self.ips(), self.token_ttl.max(Duration::from_secs(120))));
+            *slot = Some(self.new_invite(self.token_ttl.max(Duration::from_secs(120))));
+            self.invite_notify.notify_one();
         }
         slot.as_ref().unwrap().token.clone()
     }
@@ -428,7 +890,8 @@ pub async fn serve(daemon: Arc<Daemon>, listener: TcpListener, acceptor: TlsAcce
 async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer: SocketAddr) -> Result<()> {
     info!(%peer, "TCP connection");
     // The PC address the phone reached us on: helpers offer WebRTC candidates on it only.
-    let local_ip = tcp.local_addr().ok().map(|a| a.ip().to_string());
+    let local_ip_addr = tcp.local_addr().ok().map(|a| a.ip().to_canonical());
+    let local_ip = local_ip_addr.map(|ip| ip.to_string());
     // Peek the first bytes (non-destructive, MSG_PEEK) so we can see what protocol the
     // client actually speaks: a TLS record starts 0x16 0x03; "GET " (0x47) is a plaintext
     // WebSocket/HTTP handshake. The phone is sending us non-TLS first bytes.
@@ -473,8 +936,14 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
     .await
     .context("WebSocket upgrade")?;
     info!(%peer, %uri, "WebSocket upgraded");
-    if uri.split('?').next() == Some(discovery::MDNS_PATH) {
+    let path = uri.split('?').next();
+    let peer_ip = peer.ip().to_canonical();
+    daemon.ensure_usb_links_for(local_ip_addr, peer_ip).await;
+    if path == Some(discovery::MDNS_PATH) {
         return discovery::serve(daemon, ws, peer).await;
+    }
+    if path == Some(discovery::USB_RDP_PATH) {
+        return discovery::serve_usb_rdp(daemon, ws, peer).await;
     }
 
     let mut log = SessionLog::create(&daemon.session_dir, peer)?;
@@ -566,31 +1035,24 @@ async fn handle(daemon: Arc<Daemon>, acceptor: TlsAcceptor, tcp: TcpStream, peer
     tx.send(Message::text(out.clone())).await?;
     log.record("out", &out);
 
-    daemon.active_sessions.fetch_add(1, Ordering::SeqCst);
+    let session_transport = daemon.classify_session_transport(local_ip_addr, peer_ip);
+    daemon.remember_phone_ip(&stable_id, peer_ip);
+    let (session_id, session_kick) = daemon.begin_session(session_transport, local_ip_addr);
     let name = hello.device_name.map(str::to_owned);
     daemon.status.update(|s| {
         s.connected = true;
         s.paired = true;
         s.name = name.or(s.name.take());
         s.pc_address = local_ip.or(s.pc_address.take());
-        s.phone_address = Some(peer.ip().to_canonical().to_string());
+        s.phone_address = Some(peer_ip.to_string());
+        s.transport = Some(session_transport.as_str().to_owned());
+        s.transport_generation = s.transport_generation.saturating_add(1);
     });
-    daemon.remember_phone_ip(&stable_id, peer.ip().to_canonical());
     // A verified session (phone- or desktop-initiated) means the user wants to be connected.
     daemon.clear_phone_close();
     daemon.phone_said_bye.store(false, Ordering::SeqCst);
-    let result = session_loop(&mut tx, &mut rx, &mut log, peer, &daemon, &stable_id).await;
-    if daemon.active_sessions.fetch_sub(1, Ordering::SeqCst) == 1 {
-        daemon.status.update(|s| s.connected = false);
-        crate::gallery::on_session_ended(&daemon);
-        if daemon.phone_said_bye.load(Ordering::SeqCst) {
-            // svc 0 cmd 6: the user tapped Disconnect on the phone.
-            daemon.user_disconnected.store(true, Ordering::SeqCst);
-            info!(%peer, "phone disconnected on the user's request; not reconnecting");
-        } else if daemon.should_dial_back() {
-            daemon.spawn_auto_reconnect("session dropped");
-        }
-    }
+    let result = session_loop(&mut tx, &mut rx, &mut log, peer, &daemon, &stable_id, session_kick).await;
+    daemon.end_session(session_id, peer);
     result
 }
 
@@ -601,6 +1063,7 @@ async fn session_loop<S, R>(
     peer: SocketAddr,
     daemon: &Arc<Daemon>,
     phone_id: &str,
+    session_kick: Arc<tokio::sync::Notify>,
 ) -> Result<()>
 where
     S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
@@ -719,8 +1182,8 @@ where
                     send(tx, log, peer, &WsMsg::outgoing(device_id, service_id, data)).await?;
                 }
             }
-            _ = daemon.kick.notified() => {
-                info!(%peer, "desktop asked to disconnect");
+            _ = session_kick.notified() => {
+                info!(%peer, "closing control session");
                 let _ = tx.send(Message::Close(None)).await;
                 return Ok(());
             }
@@ -809,16 +1272,26 @@ fn exchange_key(daemon: &Daemon, phone_id: &str, data: &Value, first_pair: bool)
 /// The genuine PC makes the phone reconnect ~5 s after a first pair: the phone shows a brand-new
 /// tile offline until its next connection. Dial the phone's `/readyfor/mdns` if we know it.
 fn schedule_post_pair_dial(daemon: &Daemon, phone_id: &str) {
-    let Some(addr) = daemon.phone_mdns.lock().unwrap().get(phone_id).copied() else {
+    let addr = daemon
+        .phone_usb_mdns
+        .lock()
+        .unwrap()
+        .get(phone_id)
+        .copied()
+        .or_else(|| daemon.phone_mdns.lock().unwrap().get(phone_id).copied());
+    let Some(addr) = addr else {
         info!(phone = %phone_id, "no /readyfor/mdns endpoint known for the phone; tile refresh waits for the next connection");
         return;
     };
-    let (id, key, token) = {
+    let (id, key, token, wifi_ips, usb_ips) = {
         let key = daemon.pairing.lock().unwrap().get(phone_id).map(|p| p.key.clone());
-        (daemon.identity.device_id.clone(), key, daemon.current_token())
+        let links = daemon.usb_links();
+        let transport = if crate::usb::is_usb_ip(addr.ip(), &links) { Transport::Usb } else { Transport::Wifi };
+        let (wifi_ips, usb_ips) = daemon.policy_ips(transport);
+        (daemon.identity.device_id.clone(), key, daemon.current_token(), wifi_ips, usb_ips)
     };
     let Some(key) = key else { return };
-    let invite = discovery::invite_json(&daemon.identity, &token, &daemon.ips(), daemon.ws_port).to_string();
+    let invite = discovery::invite_json_for(&daemon.identity, &token, &wifi_ips, &usb_ips, daemon.ws_port).to_string();
     let phone = phone_id.to_owned();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1042,5 +1515,222 @@ mod redact_tests {
         assert_eq!(clip_files["data"]["data"]["storage"], "<redacted 19 chars>");
         assert_eq!(clip_files["data"]["data"]["filelist"][0]["name"], "<redacted 5 chars>");
         assert_eq!(clip_files["data"]["data"]["filelist"][0]["path"], "<redacted 25 chars>");
+    }
+}
+
+#[cfg(test)]
+mod usb_failover_tests {
+    use super::*;
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let p = std::env::temp_dir().join(format!("sc-daemon-test-{tag}-{}-{}", std::process::id(), unix_ms()));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_test_daemon(dir: &Path) -> Daemon {
+        let id = Identity::load_or_create(dir, Some("TestPC".into())).unwrap();
+        let pairing = PairingStore::load(dir).unwrap();
+        Daemon::new(
+            id,
+            pairing,
+            11000,
+            vec!["10.60.248.150".parse().unwrap()],
+            Duration::from_secs(60),
+            QrOutput { invert: false, svg_path: dir.join("qr.svg") },
+            dir.join("sessions"),
+            None,
+        )
+    }
+
+    #[test]
+    fn remember_phone_ip_populates_usb_phone_address_when_neighbor_was_unknown() {
+        let tmp = TempDir::new("usb-neighbor-race");
+        let daemon = make_test_daemon(&tmp.0);
+        let usb_link = crate::usb::UsbLink {
+            iface: "enp4s0f3u2".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 201, 219),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: None,
+            driver: Some("cdc_ncm".into()),
+            vendor_id: Some(crate::usb::VID_MOTOROLA),
+            speed_mbps: Some(480),
+            carrier: true,
+        };
+        let change = daemon.apply_usb_links(vec![usb_link]);
+        assert!(change.plugged_in);
+        assert!(daemon.has_unresolved_usb_neighbor());
+        let before: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
+        assert_eq!(before["usbAvailable"], true);
+        assert_eq!(before["usbPcAddress"], "192.168.201.219");
+        assert!(before["usbPhoneAddress"].is_null());
+
+        daemon.remember_phone_ip("phone-1", "192.168.201.38".parse().unwrap());
+        assert!(!daemon.has_unresolved_usb_neighbor());
+        let after: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
+        assert_eq!(after["usbPhoneAddress"], "192.168.201.38");
+    }
+
+    #[test]
+    fn usb_endpoints_never_overwrite_persisted_wifi_endpoints() {
+        let tmp = TempDir::new("endpoints");
+        let daemon = make_test_daemon(&tmp.0);
+        let usb_link = crate::usb::UsbLink {
+            iface: "enp4s0f3u2".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 201, 162),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: Some(std::net::Ipv4Addr::new(192, 168, 201, 161)),
+            driver: Some("cdc_ncm".into()),
+            vendor_id: Some(crate::usb::VID_MOTOROLA),
+            speed_mbps: Some(480),
+            carrier: true,
+        };
+        let wifi_addr: SocketAddr = "10.60.248.83:11234".parse().unwrap();
+        let usb_addr: SocketAddr = "192.168.201.161:11234".parse().unwrap();
+
+        daemon.remember_phone_mdns("phone-1", wifi_addr);
+        let change = daemon.apply_usb_links(vec![usb_link]);
+        assert!(change.plugged_in);
+        daemon.remember_phone_mdns("phone-1", usb_addr);
+
+        // In-memory lookup prefers USB first, while disk preserves Wi-Fi only.
+        assert_eq!(daemon.known_usb_endpoints(), vec![("phone-1".into(), usb_addr)]);
+        assert_eq!(daemon.known_wifi_endpoints(), vec![("phone-1".into(), wifi_addr)]);
+        assert_eq!(
+            daemon.known_phone_endpoints(),
+            vec![("phone-1".into(), usb_addr), ("phone-1".into(), wifi_addr)]
+        );
+        let persisted: HashMap<String, SocketAddr> =
+            serde_json::from_slice(&std::fs::read(tmp.0.join("phone-endpoints.json")).unwrap()).unwrap();
+        assert_eq!(persisted.get("phone-1"), Some(&wifi_addr));
+
+        // Unplugging USB clears transient USB endpoint without disturbing persisted Wi-Fi.
+        let drop_change = daemon.apply_usb_links(Vec::new());
+        assert!(drop_change.changed);
+        assert!(daemon.known_usb_endpoints().is_empty());
+        assert_eq!(daemon.known_wifi_endpoints(), vec![("phone-1".into(), wifi_addr)]);
+    }
+
+    #[test]
+    fn ips_for_transport_separates_and_prioritizes_usb() {
+        let tmp = TempDir::new("ips");
+        let daemon = make_test_daemon(&tmp.0);
+        let usb_link = crate::usb::UsbLink {
+            iface: "usb0".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 201, 162),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: None,
+            driver: Some("cdc_ncm".into()),
+            vendor_id: Some(crate::usb::VID_MOTOROLA),
+            speed_mbps: Some(5000),
+            carrier: true,
+        };
+        daemon.apply_usb_links(vec![usb_link]);
+        assert_eq!(
+            daemon.ips_for_transport(Transport::Usb),
+            vec!["192.168.201.162".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            daemon.ips_for_transport(Transport::Wifi),
+            vec!["10.60.248.150".parse::<IpAddr>().unwrap()]
+        );
+        assert_eq!(
+            daemon.ips_for_transport(Transport::Auto),
+            vec![
+                "192.168.201.162".parse::<IpAddr>().unwrap(),
+                "10.60.248.150".parse::<IpAddr>().unwrap(),
+            ]
+        );
+        let status: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
+        assert_eq!(status["usbAvailable"], true);
+        assert_eq!(status["usbInterface"], "usb0");
+        assert_eq!(status["usbPcAddress"], "192.168.201.162");
+        assert_eq!(status["usbPhoneAddress"], "192.168.201.161");
+        assert_eq!(status["usbSpeedMbps"], 5000);
+    }
+
+    #[test]
+    fn learned_usb_phone_address_survives_periodic_link_refresh() {
+        let tmp = TempDir::new("usb-learned-neighbor");
+        let daemon = make_test_daemon(&tmp.0);
+        let link = |neighbor, speed| crate::usb::UsbLink {
+            iface: "en7".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 201, 219),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: neighbor,
+            driver: Some("AppleUSBNCM".into()),
+            vendor_id: Some(crate::usb::VID_MOTOROLA),
+            speed_mbps: Some(speed),
+            carrier: true,
+        };
+        daemon.apply_usb_links(vec![link(None, 480)]);
+        daemon.remember_phone_ip("phone-1", "192.168.201.65".parse().unwrap());
+        let status: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
+        assert_eq!(status["usbPhoneAddress"], "192.168.201.65");
+
+        // A periodic scan that still has no ARP neighbor must not flicker back to .161.
+        let changed = daemon.apply_usb_links(vec![link(None, 1000)]);
+        assert!(changed.changed);
+        let status: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
+        assert_eq!(status["usbPhoneAddress"], "192.168.201.65");
+        assert_eq!(status["usbSpeedMbps"], 1000);
+    }
+
+    #[tokio::test]
+    async fn manual_switch_drop_does_not_spawn_competing_reconnect() {
+        let tmp = TempDir::new("manual-switch");
+        let daemon = Arc::new(make_test_daemon(&tmp.0));
+        let (id, _kick) = daemon.begin_session(Transport::Wifi, Some("10.60.248.150".parse().unwrap()));
+        assert!(daemon.drop_active_for_manual_switch());
+        daemon.end_session(id, "10.60.248.150:1234".parse().unwrap());
+        assert!(!daemon.reconnecting.load(Ordering::SeqCst));
+
+        // A normal unplug drop still auto-reconnects.
+        let (id, _kick) = daemon.begin_session(Transport::Usb, Some("192.168.201.162".parse().unwrap()));
+        assert!(daemon.drop_active_for_switch());
+        daemon.end_session(id, "192.168.201.161:1234".parse().unwrap());
+        assert!(daemon.reconnecting.load(Ordering::SeqCst));
+        daemon.reconnecting.store(false, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn usb_link_change_invalidates_pending_invite() {
+        let tmp = TempDir::new("invite-refresh");
+        let daemon = make_test_daemon(&tmp.0);
+        let link = |neighbor, speed| crate::usb::UsbLink {
+            iface: "en7".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 201, 162),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: neighbor,
+            driver: Some("AppleUSBNCM".into()),
+            vendor_id: Some(crate::usb::VID_MOTOROLA),
+            speed_mbps: Some(speed),
+            carrier: true,
+        };
+        *daemon.invite.lock().unwrap() = Some(Invite::new(11000, vec![], Duration::from_secs(60)));
+        let change = daemon.apply_usb_links(vec![link(None, 480)]);
+        assert!(change.plugged_in);
+        assert!(daemon.invite.lock().unwrap().is_none());
+
+        // Resolving the phone's ARP neighbor (or a new link speed) carries the same USB address in
+        // `policies`, so it must not invalidate a QR the user may be scanning.
+        *daemon.invite.lock().unwrap() = Some(Invite::new(11000, vec![], Duration::from_secs(60)));
+        let refresh = daemon.apply_usb_links(vec![link(Some("192.168.201.161".parse().unwrap()), 1000)]);
+        assert!(refresh.changed);
+        assert!(!refresh.plugged_in);
+        assert!(daemon.invite.lock().unwrap().is_some());
     }
 }

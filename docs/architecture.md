@@ -70,7 +70,7 @@ The daemon also uses these system services:
 |---|---|
 | Desktop notifications | `org.freedesktop.Notifications` on the session bus (zbus): `Notify`, `CloseNotification`, and the `ActionInvoked`/`NotificationClosed` signals. |
 | Clipboard | `wl-paste --type text --watch …` (child process) and `wl-copy`. |
-| mDNS | `avahi-publish -s … _readyformdns._tcp` and `avahi-browse -r -p -k _readyformdns._tcp` (child processes). |
+| mDNS | Linux: `avahi-publish -s … _readyformdns._tcp` and `avahi-publish -s … _readyfor._tcp`, plus `avahi-browse -r -p -k _readyformdns._tcp` (child processes). macOS: `mdns-sd` Bonjour registration/browsing. |
 | Bluetooth LE | BlueZ over D-Bus (`bluer`). It acts as a GATT central for the Connect wake, and as an optional peripheral without `--no-ble`. |
 | PC lock | `loginctl lock-session`, then polling `loginctl show-session auto -p LockedHint`. |
 | Hotspot | `nmcli dev wifi connect …` / `nmcli connection delete …`. |
@@ -82,16 +82,17 @@ starts these tasks:
 
 | Task | Module | Job |
 |---|---|---|
-| TLS listener | `server.rs` | Accepts TCP on `--port`, does the TLS handshake (15 s limit) and the WebSocket upgrade. It routes `/readyfor/mdns` to discovery and every other `/readyfor/…` path to a session. |
-| Invite loop | `server.rs` | Keeps a valid pairing token. It renders a fresh QR (terminal + SVG) whenever the token expires. |
+| TLS listener | `server.rs` | Accepts TCP on `--port`, does the TLS handshake (15 s limit) and the WebSocket upgrade. It routes `/readyfor/mdns` to Wi-Fi discovery, `/readyfor/rdp` to USB discovery, and every other `/readyfor/…` path to a session. |
+| Invite loop | `server.rs` | Keeps a valid pairing token. It renders a fresh QR (terminal + SVG) whenever the token expires; USB/Wi-Fi policy changes invalidate a pending invite. |
 | Control socket | `control.rs` | Serves `smartconnectd.sock`, one task per client. Also starts the SMS collector (`sms.rs`). |
-| mDNS advertiser and watcher | `discovery.rs` | Publishes `_readyformdns._tcp`. It remembers paired phones' adverts and dials them back when allowed. |
+| mDNS advertiser and watcher | `discovery.rs` | Publishes `_readyformdns._tcp` and `_readyfor._tcp` (USB discovery). It remembers paired phones' adverts and dials them back when allowed. |
+| USB NIC detection | `usb.rs` (called from `main.rs`, `reconnect.rs` and `server.rs`) | Detects wired USB Ethernet links on Linux (sysfs/procfs) or macOS (System Profiler, `netstat`, `arp`, `ifconfig`, `ipconfig`), keeps USB endpoints transient, and classifies the active session transport. |
 | Clipboard watcher | `clipboard.rs` | Follows the Wayland clipboard. Only runs when `WAYLAND_DISPLAY` is set. |
 | PC lock, Hotspot | `pc_lock.rs`, `hotspot.rs` | React to their services' messages from the phone. |
 | Helpers | `helpers.rs` | Supervise the stream host, and start Cross Control, the phone display or the webcam helper when the phone asks. |
 | Notifier | `notifications.rs` | Shows phone notifications and forwards clicks back to the phone. |
-| Auto-reconnect | `reconnect.rs` (started from `server.rs`) | Runs only while reconnecting, one loop at a time: backoff, a TCP presence probe of the phone every 30 s, early retries on a nudge. |
-| System watcher | `reconnect.rs` | Every 5 s: detects a resume from suspend (boot-time vs monotonic clock) and LAN address changes; updates the invite addresses and nudges the reconnect loop. |
+| Auto-reconnect | `reconnect.rs` (started from `server.rs`) | Runs only while reconnecting, one loop at a time: backoff, a TCP presence probe of the phone every 30 s, early retries on a nudge. Dials USB before Wi-Fi. |
+| System watcher | `reconnect.rs` | Every 5 s: detects a resume from suspend (boot-time vs monotonic clock), LAN address changes and USB interface attach/detach; updates the invite addresses, nudges the reconnect loop, and fails over when the active USB link disappears. |
 | Bluetooth adapter watcher | `ble_connect.rs` | Read-only: nudges the reconnect loop when the adapter is powered on. Not started with `--no-ble-wake`. |
 
 Service 2 offers are handled per session by `file_transfer.rs` (called from the session loop): each
@@ -217,23 +218,32 @@ stateDiagram-v2
     Waiting --> Connected: phone dials in (QR scan, Connect button)
     Reconnecting --> Connected: phone dials in after an invite
     Reconnecting --> Reconnecting: attempt failed, back off 2/5/15/30/60 s, then every 300 s (60 s while the phone answers on the LAN)
-    Reconnecting --> Reconnecting: nudge (phone back on Wi-Fi, resume, new LAN address, Bluetooth on) retries at once
+    Reconnecting --> Reconnecting: nudge (phone back on Wi-Fi/USB, resume, new LAN/USB address, USB attached, Bluetooth on) retries at once
     UserDisconnected --> Reconnecting: desktop Connect didn't get through
-    Connected --> Reconnecting: session dropped
+    Connected --> Reconnecting: session dropped or active USB unplugged
+    Connected --> Connected: explicit transport switch via connect/switch_transport
     Connected --> UserDisconnected: Disconnect from the phone or the desktop
     UserDisconnected --> Connected: phone connects or desktop Connect
 ```
 
-One reconnect attempt is the same `connect_now` that the `connect` command runs. It pushes a sealed
-invite to the phone's own `/readyfor/mdns` endpoint over Wi-Fi, using the address remembered from
-the phone's mDNS advert. If that fails, it scans Bluetooth LE for the phone's advert and writes the
-same invite to its GATT characteristic. In both cases the phone then dials the PC.
+One reconnect attempt is the same `connect_now` that the `connect` command runs. It first tries
+known USB phone endpoints (invite `policies` only `usb`) when a USB link is detected, then pushes a
+sealed invite to the phone's own `/readyfor/mdns` endpoint over Wi-Fi, using the address remembered
+from the phone's mDNS advert. If that fails, it scans Bluetooth LE for the phone's advert and
+writes the same invite to its GATT characteristic (scoped to the requested transport). In all
+cases the phone then dials the PC. USB endpoints are transient; only Wi-Fi endpoints are persisted.
 
 ```mermaid
 sequenceDiagram
     participant P as Phone
     participant D as smartconnectd
-    Note over D: avahi-publish _readyformdns._tcp (TXT: per-run id, name, cert fingerprint)
+    Note over D: avahi-publish / mdns-sd _readyformdns._tcp and _readyfor._tcp
+    rect rgb(225, 240, 255)
+    Note over P,D: USB connection mode (CDC-NCM link)
+    P->>D: _readyfor._tcp advert resolved, wss://PC:52020/readyfor/rdp
+    P->>D: plaintext serviceId 1 action 1 + serviceId 19 cmd 0 (or sealed cmd 0)
+    D->>P: cmd 1 invite (policies usb; reqId echoed)
+    end
     rect rgb(235, 245, 255)
     Note over P,D: Connect button on the phone
     P->>D: wss://PC:52020/readyfor/mdns, sealed trigger (cmd 0)
@@ -525,7 +535,7 @@ keeps the phone's 30 s watchdog happy. See [webcam](protocol/webcam.md) and `.no
 | Phone files mount | the mount folder (default `~/Phone`), FUSE | `smartconnect-files mount` |
 | Phone files log | `$XDG_RUNTIME_DIR/smartconnect-files.log` (mounts started by the GTK app) | GTK app |
 | File Station identity | `$XDG_DATA_HOME/smartconnect-linux/files-identity/` (`cert.der`, `key.der`; 0700/0600) | `smartconnect-files` |
-| mDNS advert | `_readyformdns._tcp` via avahi | daemon |
+| mDNS advert | `_readyformdns._tcp` (Wi-Fi) and `_readyfor._tcp` (USB discovery), via avahi on Linux or `mdns-sd` on macOS | daemon |
 | Control socket | `$XDG_RUNTIME_DIR/smartconnectd.sock` | daemon |
 | Stream host socket | `$XDG_RUNTIME_DIR/smartconnect-mirror.sock` | `smartconnect-mirror --host` |
 | Shared stream instance id | `$XDG_RUNTIME_DIR/smartconnect-mirror.instance` | mirror processes |
@@ -565,7 +575,13 @@ Permissions and contents are covered in [Security](security.md#data-on-disk).
   PC side isn't verified yet (Screen share, Mobile desktop) stay behind `--extra-tiles`.
 - **One address for the media.** WebRTC candidates are limited to the address the phone's control
   connection already reached (`pcAddress`), because the phone tries every candidate it gets and
-  spends its connection timeout on Docker, VPN and second-NIC addresses.
+  spends its connection timeout on Docker, VPN and second-NIC addresses. This works the same over a
+  USB CDC-NCM/USB Ethernet link as over Wi-Fi.
+- **USB is another network path, not another protocol.** Smart Connect's USB connection mode
+  exposes a private Ethernet link; the daemon reuses the same TLS control server, discovery frames
+  and services, adding only USB NIC detection (`src/usb.rs`), `_readyfor._tcp`/`/readyfor/rdp`
+  discovery, `usb`-first invite policies and a transient USB endpoint store. macOS uses only
+  built-in CDC-NCM/ECM support and does not install RNDIS kexts or require `adb`.
 - **The GTK app uses blocking sockets on worker threads.** That keeps it free of tokio. Results
   reach the main loop through `async_channel` and `gio::spawn_blocking`, and notification rows are
   diffed by key so a half-typed reply survives frequent status updates.

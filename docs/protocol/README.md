@@ -69,8 +69,9 @@ for service traffic. Details are in [pairing-and-discovery.md](pairing-and-disco
 
 | Channel | Summary |
 |---|---|
-| mDNS | Both sides advertise `_readyformdns._tcp.local`. The TXT record carries a rotating device id and the certificate fingerprint (hex). |
+| mDNS | Both sides advertise `_readyformdns._tcp.local`. The TXT record carries a rotating device id and the certificate fingerprint (hex). The PC also advertises `_readyfor._tcp.local` for USB connection mode discovery (TXT adds `appVer`/`verName`/`verCode`/`scType`). |
 | `/readyfor/mdns` | A TLS WebSocket endpoint on each side that takes one binary, AES-256-GCM sealed frame. The PC serves it on its advertised SRV port; the phone serves it only while the app is in the foreground. |
+| `/readyfor/rdp` | The PC's USB discovery WebSocket on the control port: accepts plaintext `serviceId:1`/`action:1` + `serviceId:19`/`cmd:0` text frames or sealed binary frames, and replies with a transport-scoped `cmd:1` invite. |
 | Bluetooth LE | The phone advertises service `0x5246`. The PC connects as a GATT central and writes the same sealed invite to characteristic `0x0722`. This works while the app is in the background. |
 
 ### Other endpoints on Windows
@@ -79,7 +80,9 @@ Windows runs a second HTTPS server on the port it advertises over mDNS. Besides 
 it serves `/readyfor/check`, `/readyfor/rdp`, `/readyfor/rpc/`, `/readyfor/webcam`,
 `/readyfor/freerdp` and `/readyfor/firewallDone` (OBSERVED in the Windows app). Their roles are not
 documented here; in a genuine pair the phone makes one HTTPS request to that port, purpose unknown
-(OBSERVED). This project serves only `/readyfor/` and `/readyfor/mdns`, both on the control port.
+(OBSERVED). This project serves `/readyfor/` (control WebSocket), `/readyfor/mdns` (Wi-Fi discovery)
+and `/readyfor/rdp` (USB connection mode discovery), all on the control port. Details are in
+[pairing-and-discovery.md](pairing-and-discovery.md#usb-connection-mode-_readyfor_tcp-and-readyforrdp).
 
 ## Message envelope
 

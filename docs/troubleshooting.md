@@ -15,6 +15,7 @@ and open an issue. Remove personal data first: phone numbers, names, message tex
 - [The phone can't pair](#the-phone-cant-pair)
 - [Paired, but the PC is missing or offline on the phone](#paired-but-the-pc-is-missing-or-offline-on-the-phone)
 - [Connect and reconnect don't work](#connect-and-reconnect-dont-work)
+- [USB connection mode](#usb-connection-mode)
 - [The phone isn't found over Bluetooth](#the-phone-isnt-found-over-bluetooth)
 - [Feature tiles are missing or do nothing](#feature-tiles-are-missing-or-do-nothing)
 - [Clipboard doesn't sync](#clipboard-doesnt-sync)
@@ -35,7 +36,8 @@ and open an issue. Remove personal data first: phone numbers, names, message tex
 | Message or symptom | Fix |
 |---|---|
 | `Address already in use` | Another `smartconnectd` holds port 52020, often a copy started by hand next to the service. Stop one of them. |
-| `no LAN IPv4 address found; pass --ip` | No private IPv4 address on a physical-looking interface. Connect to the LAN, or pass `--ip <address>`. |
+| `no active LAN or USB IPv4 address yet; waiting for Wi-Fi or USB cable` | Not an error if this is only an `info` line: the daemon stays up and waits for Wi-Fi or a USB network link. If the phone still can't reach it, connect to the LAN, enable USB connection mode, or pass `--ip <address>`. |
+| `mdns: not advertising _readyfor._tcp …` | The USB discovery advert (`_readyfor._tcp`) couldn't be registered. On Linux check `avahi-daemon` and `avahi-utils`; on macOS check that mDNSResponder/Bonjour is running. Wi-Fi discovery still works, but the phone's USB scan won't find this PC. |
 | `mdns: not advertising …` / `starting avahi-browse` | avahi isn't installed or `avahi-daemon` isn't running. The phone's Connect button won't find the PC. |
 | `notifications: no desktop notification server` | No notification daemon on the session bus. Phone notifications won't show. |
 | `clipboard: no Wayland session` | `WAYLAND_DISPLAY` is missing from the service environment. See [Clipboard doesn't sync](#clipboard-doesnt-sync). |
@@ -110,6 +112,56 @@ systemctl --user restart smartconnectd
   ones. With `--ip` the addresses are pinned and you need to restart it.
 - `connect` answers `ok: true` once the invite is delivered. The phone then dials back by itself,
   usually within a second. `smartconnectd status` shows `"connected":true` when it has.
+
+## USB connection mode
+
+Status: implemented for Linux and macOS, but **not yet verified against a real phone from macOS**.
+Smart Connect's USB connection mode creates a USB CDC-NCM/ECM Ethernet link (not AOAP/`adb`); no
+root, extra phone APK or `adb` is needed, but the host must expose a wired USB network interface
+with a private IPv4 address.
+
+- **`usbAvailable:false` / `usbInterface:null` in `smartconnectd status`, or
+  `no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled`:**
+  1. Turn on **USB connection mode** in Smart Connect on the phone, use a data-capable USB cable,
+     unlock the phone and accept any USB tethering prompt.
+  2. Confirm the host created a USB Ethernet interface with an IPv4 address. Linux:
+     `ip -br addr`, `lsusb`, `dmesg | tail`; look for drivers such as `cdc_ncm`, `cdc_ether`,
+     `rndis_host` or `cdc_mbim`. macOS:
+     `system_profiler -json -detailLevel full SPEthernetDataType` and **System Settings →
+     Network**. The interface must have carrier and a private IPv4 address (stock NCM uses
+     `192.168.201.162/24` for the PC and `192.168.201.161/24` for the phone).
+  3. macOS ships drivers for USB Ethernet/CDC-NCM/ECM adapters, **not RNDIS**. An RNDIS-only USB
+     gadget will not appear as a USB Ethernet interface on stock macOS, and this project does not
+     install kernel extensions or vendor drivers; use Wi-Fi for such a phone or an ECM/NCM-capable
+     connection. Linux supports RNDIS via `rndis_host`.
+  4. The daemon only considers wired USB interfaces with a private IPv4 address. An IPv6-only or
+     unconfigured interface is not detected; fix DHCP/network settings or use `--ip` only for
+     Wi-Fi/LAN addresses (`--ip` does not create a USB link).
+- **USB link detected but the phone doesn't connect:**
+  - Check `_readyfor._tcp` is advertised at startup and `/readyfor/rdp` is reachable on the
+    control port. The daemon logs `mdns: advertising _readyfor._tcp` and serves `/readyfor/rdp`;
+    with `RUST_LOG=debug` a USB discovery attempt logs `usb-rdp: received … frame` and `usb-rdp: sent
+    … invite`. If the log says `mdns: not advertising _readyfor._tcp …`, fix avahi/Bonjour as
+    above. Allow inbound TCP 52020 and mDNS UDP 5353 on the USB interface (the same firewall rules
+    as Wi-Fi; macOS also needs Local Network permission).
+  - Only already-paired phones are answered on `/readyfor/rdp`; a first pairing needs the QR (sent
+    over either link) or the Bluetooth path.
+  - An invite pushed on USB lists only `"usb"` addresses; if the phone's USB link has no route to
+    the PC's USB address, reconnect the cable or restart USB connection mode on the phone.
+- **Connected, but `transport` is still `"wifi"`:** the phone may still be using its Wi-Fi route.
+  Use **Switch to USB** in the macOS Phone pane, or send
+  `{"cmd":"switch_transport","transport":"usb"}` (also `"connect"` with `"transport":"usb"`). The
+  control socket rejects an unknown transport with `unknown transport "<x>"`.
+- **Cable unplugged while connected over USB:** the daemon closes the USB session and
+  auto-reconnects, trying USB first (if present), then Wi-Fi, then Bluetooth LE. USB endpoints and
+  the last USB phone IP are transient and never overwrite `phone-endpoints.json`, so the saved
+  Wi-Fi reconnect path is preserved. A manual **Switch to Wi-Fi** / `switch_transport` explicitly
+  closes the old session without starting a competing auto-reconnect loop; a normal Disconnect still
+  suppresses automatic reconnect as usual.
+- **What to collect:** include `smartconnectd status` fields `transport`, `transportGeneration`,
+  `usbAvailable`, `usbInterface`, `usbPcAddress`, `usbPhoneAddress`, `usbSpeedMbps` (redact real
+  addresses before opening an issue) and the `mdns:`/`usb-rdp:` log lines. Do not include raw USB
+  captures or personal network details.
 
 ## The phone isn't found over Bluetooth
 

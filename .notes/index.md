@@ -2,6 +2,7 @@
 
 Design log for this repository: one line per note. See [CLAUDE.md](../CLAUDE.md) for the doc rules.
 
+- [usb-connection-mode.md](usb-connection-mode.md) — stock Smart Connect USB connection mode over NCM/Ethernet: platform USB NIC detection, `_readyfor._tcp`/`/readyfor/rdp` discovery, transport-scoped invites, USB-first reconnect/failover, additive status fields and macOS UI actions.
 - [file-transfer.md](file-transfer.md) — service 2 fex send/receive: phone→PC receive and clipboard clips, PC→phone sender server, the inner `cmd: 1` fix that made Finder Share / `send_files` work on a phone, and the 256 MB selection preflight warning.
 - [update-prompt-and-panel.md](update-prompt-and-panel.md) — macOS update prompt as a non-blocking floating window (fresh GitHub check on launch/open/hourly, Download and Install, retry/cancel) and the menu-bar quick-action icon contrast fix.
 - [sms-local-cache.md](sms-local-cache.md) — persistent SMS/contact backup (`sms-cache.json`), offline/cache-only SMS reads and lighter Messages polling.

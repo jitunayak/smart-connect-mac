@@ -21,7 +21,8 @@ smartconnect-linux/
 │   ├── main.rs           options, subcommands, task startup
 │   ├── server.rs         TLS/WebSocket server, session loop, shared Daemon state, reconnect
 │   ├── control.rs        control socket ($XDG_RUNTIME_DIR/smartconnectd.sock)
-│   ├── discovery.rs      mDNS (avahi), /readyfor/mdns discovery frames, connect_now
+│   ├── discovery.rs      mDNS (avahi/Bonjour), /readyfor/mdns and /readyfor/rdp discovery, connect_now
+│   ├── usb.rs            wired USB Ethernet/CDC-NCM NIC detection (Linux sysfs, macOS System Profiler) and transport helpers
 │   ├── ble_connect.rs    Bluetooth LE wake (GATT central), adapter power watcher (read-only)
 │   ├── reconnect.rs      auto-reconnect loop, phone presence probe, resume/network watcher
 │   ├── ble.rs            experimental BLE peripheral (disabled with --no-ble)
@@ -85,6 +86,12 @@ cargo build --release -p smartconnect-mirror # one package (or run cargo inside 
 - Profiles live in the root `Cargo.toml` only (cargo ignores them in members): `rsa` is optimised
   even in debug builds, and `smartconnect-gui` is stripped in release builds.
 - `cargo build` in the root without `--workspace` or `-p` builds only the daemon.
+- In this macOS port's workspace the root package is `smartconnect-mac` and the members are `fex`
+  and `webcam`; `webcam` requires GStreamer development libraries through `pkg-config`. Without
+  them, build and test the root package directly with
+  `cargo build --release -p smartconnect-mac` and `cargo test --release -p smartconnect-mac`.
+  The single-file Swift app can be typechecked without building the bundles with
+  `swiftc -typecheck -parse-as-library -swift-version 5 -target arm64-apple-macosx13.0 macapp/SmartConnectApp.swift`.
 - Shared dependencies get the union of the features the members ask for. For example zbus is built
   with both the daemon's `tokio` backend and the display helper's `async-io` one; zbus 5.19 and
   later picks the backend at run time (tokio only inside a tokio runtime), which is why both
@@ -107,7 +114,7 @@ What the tests cover:
 | Where | What |
 |---|---|
 | `tests/handshake.rs` | An in-process daemon on a random port, driven like the phone drives it: parse the QR, pin the certificate by fingerprint, upgrade `/readyfor/`, send the hello, check the verify reply and the service 25 tile message, the key exchange, clipboard negotiation, a wrong token being dropped, the token staying valid for its lifetime plus reconnect without a token, and the Connect-button trigger on `/readyfor/mdns`. |
-| `src/*.rs` unit tests | Discovery frame layout (a known-answer vector), avahi output parsing, clipboard negotiation, echo suppression and truncation, notification bodies, fingerprints and icon names, Hotspot and PC lock message shapes, SMS request shapes and thread grouping, helper binary lookup and lock detection. |
+| `src/*.rs` unit tests | Discovery frame layout (a known-answer vector), avahi output parsing, USB platform parsers (Linux sysfs/procfs and macOS System Profiler/`netstat`/`arp`/`ifconfig`/`ipconfig`), USB/Wi-Fi transport failover, invite policy ordering, clipboard negotiation, echo suppression and truncation, notification bodies, fingerprints and icon names, Hotspot and PC lock message shapes, SMS request shapes and thread grouping, helper binary lookup and lock detection. |
 | `display/` | Unit tests for input packet decoding, the touch gesture state machine and output parsing. Live tests are `#[ignore]`d. `capture_smoke_*` needs a running niri session (`cargo test --release capture_smoke -- --ignored --nocapture --test-threads=1`), and `smoke_move_pointer` moves the real cursor and needs `CURSOR_LOCATOR` set to a cursor-finding script. |
 | `mirror/` | Unit tests for offer trimming, invite handling (repeated, headless action clicks, phone-view invites), window resize requests and ICE candidate selection. |
 | `webcam/` | Unit tests for the message shapes, offer parsing and trimming, candidate filtering and loopback device selection. |
@@ -258,6 +265,10 @@ Mistakes that cost the most debugging time so far. The full details are in the
   `shareHubMountInfo`. A plaintext discovery frame (type 2) makes the phone unpair.
 - **Tiles depend on the service 25 `cap` map**, not only on `serviceVersions`, and each message
   replaces the whole map.
+- **USB connection mode is a network link, not `adb`.** It uses USB CDC-NCM/ECM and the same TLS
+  control protocol on `/readyfor/` after `_readyfor._tcp` + `/readyfor/rdp` discovery; do not add an
+  `adb` dependency or assume AOAP. Keep USB endpoints transient and out of `phone-endpoints.json`,
+  and put `usb` before `wifi` in invite `policies` while omitting empty lists.
 - **Identity fields must be stable and non-empty.** An empty `sn` once made the phone's database
   refuse to commit the pairing. Recovering needed a new PC identity.
 - **ICE:** offer only LAN host candidates. The phone tries every candidate you send, including

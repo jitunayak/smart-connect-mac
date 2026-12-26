@@ -3,6 +3,7 @@
 //! - `status`     → the current `PhoneStatus`
 //! - `subscribe`  → the current status, then one line per change, until the client hangs up
 //! - `connect`    → `{"ok":bool,"message":…}` (dial the phone's `/readyfor/mdns`)
+//! - `{"cmd":"connect"|"switch_transport","transport":"auto"|"usb"|"wifi"}` → transport-scoped connect/switch
 //! - `disconnect` → `{"ok":bool,"message":…}`
 //! - `pair`       → `{"ok":bool,"message":…,"qr":"<svg path>"}` (fresh invite for a new phone)
 //! - `{"cmd":"dnd","on":bool}` → asks the phone to stop pushing notifications to this PC (svc 25 `cmd 6`)
@@ -71,6 +72,22 @@ async fn handle(daemon: Arc<Daemon>, stream: UnixStream) -> Result<()> {
                         Err(RecvError::Closed) => return Ok(()),
                     }
                 }
+            }
+            let cmd_name = v.get("cmd").and_then(serde_json::Value::as_str).unwrap_or_default();
+            if matches!(cmd_name, "connect" | "switch_transport") {
+                let raw_t = v.get("transport").and_then(serde_json::Value::as_str).unwrap_or("auto");
+                let reply = match crate::server::Transport::parse(raw_t) {
+                    Some(transport) => {
+                        let (ok, message) = discovery::connect_now_for(&daemon, transport).await;
+                        if !ok && cmd_name == "connect" {
+                            daemon.spawn_auto_reconnect("Connect didn't get through yet");
+                        }
+                        json!({ "ok": ok, "message": message }).to_string()
+                    }
+                    None => json!({ "ok": false, "message": format!("unknown transport {raw_t:?}") }).to_string(),
+                };
+                wr.write_all(format!("{reply}\n").as_bytes()).await?;
+                continue;
             }
             if let Some(cmd) = v.get("cmd").and_then(serde_json::Value::as_str)
                 && cmd.starts_with("gallery_")
