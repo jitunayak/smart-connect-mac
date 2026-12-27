@@ -42,4 +42,5 @@ pub mod reconnect;
 pub mod server;
 pub mod sms;
 pub mod status;
+pub mod usb;
 pub mod webcam;

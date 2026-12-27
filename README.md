@@ -32,8 +32,18 @@ The [development build](CHANGELOG.md#unreleased) also labels the Messages and Se
 
 ## Requirements
 
-You’ll need **macOS 13 or later**, a Motorola phone with **Smart Connect** and a shared Wi-Fi
-network. Both devices must be on the same subnet for discovery.
+You’ll need **macOS 13 or later** and a Motorola phone with **Smart Connect**. Connect the two
+over the same Wi-Fi network and subnet for discovery and pairing.
+
+Smart Connect’s **USB connection mode** also works on Linux, where the kernel includes
+CDC-NCM/ECM and RNDIS drivers. Stock macOS ships CDC-NCM/ECM drivers but **no RNDIS driver**, and
+stock Motorola phones in USB connection mode expose an RNDIS-only gadget. For USB mode on macOS
+with those phones, install the **third-party** userspace driver
+[TetherKitNext 1.2.0](https://github.com/AA-EION/TetherKitNext/releases/tag/v1.2.0) (verified
+with this release; not bundled or installed by Smart Connect). It needs no kernel extension, SIP
+change or `adb`, but asks for one administrator authorization to create its `feth` network
+interface. The daemon detects that interface as a USB link; without a driver, use Wi-Fi on macOS.
+See [feature status](#feature-status).
 
 ## Install
 
@@ -64,6 +74,22 @@ The app reconnects automatically after restarts and network drops. To reconnect 
 choose **Connect** in the menu-bar panel or on the Mac’s tile in the phone app.
 If the Mac stays offline, check Local Network access and make sure your network allows mDNS
 (UDP 5353) and inbound TCP 52020 on the Mac.
+
+**USB connection mode:** turn on **USB connection mode** in Smart Connect on the phone and connect
+it with a data-capable USB cable. The phone creates a private USB Ethernet link (CDC-NCM/ECM or
+RNDIS); no root on the Mac, `adb` or extra phone app is needed. Linux drives both link types through
+its kernel modules. Stock macOS drives CDC-NCM/ECM directly but not RNDIS; for an RNDIS-only phone,
+install the **third-party** [TetherKitNext 1.2.0](https://github.com/AA-EION/TetherKitNext/releases/tag/v1.2.0)
+driver (verified with this release; not bundled), launch it, authorize its helper when prompted,
+and connect the phone. If it does not configure the link itself, give the `fethN` interface an IPv4
+address (`sudo ipconfig set feth0 DHCP`, or static `192.168.201.162/24` on the stock subnet).
+Without a driver, macOS creates no USB network interface — pair and connect over Wi-Fi. With a
+usable link, the daemon advertises `_readyfor._tcp` and serves `/readyfor/rdp` on the same control
+port, detects the USB interface automatically, orders USB ahead of Wi-Fi when reconnecting, and
+falls back to Wi-Fi/Bluetooth if the cable is unplugged. The **Phone** pane shows the USB interface,
+PC/phone addresses and link speed, with **Connect over USB**, **Switch to USB** and **Switch to
+Wi-Fi** actions. If no USB network interface appears, see
+[USB connection mode troubleshooting](docs/troubleshooting.md#usb-connection-mode).
 
 ## Interface tour
 
@@ -120,6 +146,8 @@ of the phone app may behave differently. See [known limitations](#known-limitati
 | Pairing by QR code | ✅ | Scan a QR from the Smart Connect app. The Mac then appears in the phone's device list. |
 | Reconnect over Wi-Fi (mDNS) | ✅ | The phone's Connect button, and the daemon dialing the phone back. |
 | Automatic reconnect | ✅ | After drops, at startup and after a failed Connect, with the phone's app in the background or open. |
+| USB connection mode (CDC-NCM/ECM or RNDIS) | ✅ | Implemented for Linux (`cdc_ncm`/`cdc_ether`/`rndis_host`) and macOS: detects USB Ethernet interfaces from System Profiler and `fethN` interfaces from userspace RNDIS drivers, advertises `_readyfor._tcp`, serves `/readyfor/rdp`, includes `usb` before `wifi` in invites, prefers USB when reconnecting and fails over on unplug. Live-verified on a phone over USB on macOS with third-party [TetherKitNext 1.2.0](https://github.com/AA-EION/TetherKitNext/releases/tag/v1.2.0) (not bundled): status reports `transport:"usb"`/`feth0` and USB-first QR policies. Stock Smart Connect USB mode exposes an RNDIS-only gadget, and stock macOS has no RNDIS driver, so macOS needs that userspace driver to create the `fethN` link. Linux works through its kernel `rndis_host` driver; without a driver on macOS, use Wi-Fi. |
+| Connect over USB / switch USB ↔ Wi-Fi | ✅ | Control socket `connect`/`switch_transport` with `usb` or `wifi` and the macOS **Connect over USB**, **Switch to USB** and **Switch to Wi-Fi** actions work whenever a USB network link is detected (including a userspace RNDIS `fethN` interface on macOS). Without a detected link the command returns `no USB network interface detected…`. |
 | Bluetooth LE wake | 🟡 | A native helper advertises the ReadyFor GATT service and writes the wake frame, so a desktop Connect reaches a backgrounded Smart Connect app. |
 | Feature tiles for this Mac on the phone | ✅ | Screen share / Mobile desktop, App streaming, Clipboard sync, PC lock and Hotspot are advertised by default. |
 
@@ -285,6 +313,17 @@ state folder for details.
   pairing another.
 - **Cross Control and phone-as-a-display are not implemented on macOS.** Those features live in
   the Linux project. The tiles can still be advertised (they time out on the phone).
+- **USB connection mode on macOS needs a third-party RNDIS driver for stock Motorola phones.**
+  Verified on a phone: Smart Connect's USB connection mode exposes an RNDIS-only USB gadget (plus
+  ADB), not a CDC-NCM/ECM Ethernet interface. macOS ships CDC-NCM/ECM drivers but no RNDIS driver,
+  so out of the box no USB network interface appears and `usbAvailable` stays `false`. A third-party
+  userspace RNDIS driver such as
+  [TetherKitNext 1.2.0](https://github.com/AA-EION/TetherKitNext/releases/tag/v1.2.0) creates a
+  `fethN` interface without a kernel extension or SIP change (one administrator authorization is
+  needed); the daemon detects it and USB mode works — verified with TetherKitNext 1.2.0. This
+  project does not bundle or install that driver; without it, pair and connect over Wi-Fi on macOS.
+  Linux works through its built-in `rndis_host` driver. USB addresses stay transient and are not
+  written to the saved Wi-Fi endpoints file.
 - **The webcam appears as "OBS Virtual Camera".** A camera with its own name needs our own
   CoreMediaIO camera extension, which macOS only loads when signed by a paid Apple Developer
   account. The OBS extension is already signed, so this port feeds that one. For the same reason
@@ -331,8 +370,9 @@ architecture (with `--install` copying it to `/Applications`).
 ## How it works
 
 The Swift menu-bar app wraps the Rust daemon shared with the [Linux project](#credits).
-The phone connects to `smartconnectd` over a TLS WebSocket, exactly as it would to the Windows app.
-The daemon handles pairing, notifications, clipboard, SMS and phone status itself, and drives the
+The phone connects to `smartconnectd` over a TLS WebSocket, exactly as it would to the Windows app —
+over Wi-Fi, or over the private network link created by Smart Connect's USB connection mode. The
+daemon handles pairing, notifications, clipboard, SMS and phone status itself, and drives the
 feature tiles. The menu-bar app talks to the daemon over a local control socket and hosts the
 WebRTC streams in `WKWebView`s. A Swift helper handles the pasteboard, Bluetooth LE and screen locking.
 

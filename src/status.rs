@@ -39,6 +39,20 @@ pub struct PhoneStatus {
     /// The phone's address for this session (the WebSocket peer). Helpers that pull from servers
     /// the phone advertises (the fex transfer behind `smartconnect-fex`) connect to it.
     pub phone_address: Option<String>,
+    /// Active session transport (`"usb"` or `"wifi"`), `None` when disconnected.
+    pub transport: Option<String>,
+    /// Monotonically incremented whenever a transport session starts, switches, or drops.
+    pub transport_generation: u64,
+    /// Whether a wired USB network link to the phone is currently present on this host.
+    pub usb_available: bool,
+    /// Host network interface name for the active USB link (e.g. `en10` on macOS).
+    pub usb_interface: Option<String>,
+    /// Host IPv4 address assigned on the USB link (e.g. `192.168.201.162`).
+    pub usb_pc_address: Option<String>,
+    /// Candidate/peer phone IPv4 address on the USB link (e.g. `192.168.201.161`).
+    pub usb_phone_address: Option<String>,
+    /// USB bus link speed in Mbps (e.g. `480`, `5000`), if reported by the platform.
+    pub usb_speed_mbps: Option<u32>,
     /// Recent phone notifications, newest first (memory only, never written to disk).
     pub notifications: Vec<PhoneNotification>,
     /// Folder where files sent from the phone are saved.
@@ -102,6 +116,21 @@ impl StatusHub {
         let json = {
             let mut s = self.state.lock().unwrap();
             f(&mut s);
+            serde_json::to_string(&*s).unwrap_or_default()
+        };
+        let _ = self.changes.send(json);
+    }
+
+    /// Applies `f` only if it reports a change, avoiding redundant `subscribe` frames.
+    pub fn update_if<F>(&self, f: F)
+    where
+        F: FnOnce(&mut PhoneStatus) -> bool,
+    {
+        let json = {
+            let mut s = self.state.lock().unwrap();
+            if !f(&mut s) {
+                return;
+            }
             serde_json::to_string(&*s).unwrap_or_default()
         };
         let _ = self.changes.send(json);

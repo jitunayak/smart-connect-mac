@@ -1,14 +1,25 @@
 # Pairing, discovery and reconnect (service 0)
 
 **Status in this project:** QR pairing, the pairing commit, and reconnect without a QR (PC dial-back
-over Wi-Fi, and Bluetooth LE wake) are implemented and verified on a device. The phone's
+over Wi-Fi, and Bluetooth LE wake) are implemented and verified on a device. Smart Connect's USB
+connection mode discovery (`_readyfor._tcp` and `/readyfor/rdp`) is implemented for Linux and macOS.
+On macOS, hardware verification showed a stock phone in USB connection mode exposes an RNDIS-only
+USB Ethernet function; stock macOS has no RNDIS driver, so no USB network interface appears without
+a third-party userspace driver such as TetherKitNext 1.2.0. With that driver creating a `fethN`
+interface, a live USB session was verified on macOS: the phone reached `wss://<PC>:<port>/readyfor/`
+over USB, reconnected as the paired device, exchanged keys and synced services. The rebuilt daemon
+was live-verified reporting `transport:"usb"`, `usbAvailable:true`, `usbInterface:"feth0"` and
+USB-before-Wi-Fi `policies`, and auto-reconnected over USB after an RNDIS link drop; a live
+switch/failover to Wi-Fi was not exercised because the test phone had Wi-Fi disabled. The phone's
 "Connect" button path is implemented, but its last step (the PC answering on the socket the phone
 opened) is not yet verified. PIN pairing and cloud channels are not implemented.
 
 **Implementation:** [`src/identity.rs`](../../src/identity.rs), [`src/invite.rs`](../../src/invite.rs),
 [`src/server.rs`](../../src/server.rs), [`src/pairing.rs`](../../src/pairing.rs),
 [`src/discovery.rs`](../../src/discovery.rs), [`src/ble_connect.rs`](../../src/ble_connect.rs),
-[`src/reconnect.rs`](../../src/reconnect.rs), test harness [`tests/handshake.rs`](../../tests/handshake.rs).
+[`src/usb.rs`](../../src/usb.rs), [`src/control.rs`](../../src/control.rs),
+[`src/reconnect.rs`](../../src/reconnect.rs), test harness
+[`tests/handshake.rs`](../../tests/handshake.rs).
 
 ## Overview
 
@@ -79,7 +90,7 @@ project encodes:
     "token": "<token>",
     "fp": "<fp-b64>",
     "wsPort": 52020,
-    "policies": [{ "wifi": ["192.168.1.20"] }],
+    "policies": [{ "usb": ["192.168.201.162"] }, { "wifi": ["192.168.1.20"] }],
     "os": 6,
     "type": 4,
     "verCode": 903013000,
@@ -112,7 +123,7 @@ project encodes:
 | `token` | string | The invite token (below). | OBSERVED |
 | `fp` | string | Certificate fingerprint, base64. | OBSERVED |
 | `wsPort` | int | Control-channel port. | OBSERVED |
-| `policies` | array | Where to dial: a list of one-key objects, keys `wifi`, `usb`, `acc`, `wfd`, `usb_proxy`, each with a list of IP strings. The phone dials every address it finds and keeps the first that verifies; `wfd` entries are dropped when Wi-Fi Direct is off on the phone. | OBSERVED |
+| `policies` | array | Where to dial: a list of one-key objects, keys `wifi`, `usb`, `acc`, `wfd`, `usb_proxy`, each with a list of IP strings. The phone dials every address it finds and keeps the first that verifies; `wfd` entries are dropped when Wi-Fi Direct is off on the phone. This project emits `usb` before `wifi` and omits entries with an empty list; a transport-scoped invite lists only the requested transport. | OBSERVED |
 | `os`, `type` | int | `6` (Windows) and `4` (PC). | OBSERVED |
 | `verCode`, `verName` | long, string | See [versioning gates](README.md#versioning-gates). | OBSERVED |
 | `bleAddress` | string | The PC's Bluetooth address. This project fills it only while its experimental Bluetooth peripheral runs, otherwise sends `""`. The phone associates the PC with this address for Bluetooth; Wi-Fi pairing does not need it. | INFERRED |
@@ -383,7 +394,86 @@ device); it only stops the phone's discovery server.
 - The phone keeps an open `/readyfor/mdns` socket for reuse and closes it after 20 s of inactivity
   (OBSERVED). This project lingers 5 s after pushing an invite, then closes.
 
+### USB connection mode: `_readyfor._tcp` and `/readyfor/rdp`
+
+Smart Connect's **USB connection mode** is a USB Ethernet link (CDC-NCM/ECM or RNDIS) between the
+phone and the PC, not AOAP/`adb` tunneling or a separate control protocol (OBSERVED in the
+reference USB investigation; documented stock NCM defaults are `192.168.201.162/24` on the PC and
+`192.168.201.161/24` on the phone). Stock phones have also been observed on macOS exposing only an
+RNDIS configuration (`RNDIS Communications Control` and `RNDIS Ethernet Data` interfaces, plus
+ADB) with no CDC-NCM/ECM interface (OBSERVED). Once the phone and PC can route IPv4 over that
+link, the phone uses the same `wss://<PC>:<wsPort>/readyfor/` control channel and services
+described on this page.
+
+#### `_readyfor._tcp` advert
+
+| | PC (this project) | Tag |
+|---|---|---|
+| Service type | `_readyfor._tcp.local` | OBSERVED |
+| Instance name | `deviceName` | OBSERVED |
+| SRV port | Control WebSocket port (`--port`, default 52020) | OBSERVED (matches the phone's USB discovery target) |
+| TXT | `deviceId`, `deviceName`, `appType=1`, `type=4`, `os=6`, `cap=0`, `timestamp` (Unix **seconds**), `fp` (certificate SHA-256, 64 lowercase hex), `appVer`, `verName`, `verCode`, `scType=2` | OBSERVED (reference USB investigation / Windows advert shape) |
+
+The daemon advertises `_readyfor._tcp` unconditionally for its lifetime (Linux via `avahi-publish`,
+macOS via `mdns-sd`), alongside `_readyformdns._tcp`, so plugging in the USB cable later does not
+need a daemon restart or dynamic mDNS re-registration. Registration failure only logs a warning;
+Wi-Fi discovery still works. `_readyfor._tcp` advertises the control port; `/readyfor/rdp` is served
+on that same TLS listener.
+
+#### `/readyfor/rdp` endpoint
+
+`/readyfor/rdp` is a TLS WebSocket endpoint on the control port used by the phone's USB discovery
+handshake (`UsbWsGattManager` in the phone app). It accepts two frame styles:
+
+- **Plaintext JSON text frames.** The phone sends `serviceId:1, action:1`, then about 15 ms later
+  `serviceId:19, cmd:0, reqId:N` (OBSERVED in the reference USB investigation). Frames are only
+  accepted when the frame's `deviceId`/`device.deviceId` resolves to an already-paired phone (exact
+  stored id or nonce id derived from the paired `realDeviceId`); unpaired/unknown ids are ignored.
+  The phone's peer IP is remembered as a transient USB endpoint. On a `serviceId:19, cmd:0` frame
+  the daemon replies with a plain text `cmd:1` invite (same JSON as the Wi-Fi invite, with
+  transport-scoped `policies`) and echoes a non-zero `reqId`. If only `serviceId:1, action:1`
+  arrived, the daemon waits 250 ms for the following `serviceId:19, cmd:0` frame so it answers once
+  with the matching `reqId`; if none arrives it sends a fallback plaintext invite without `reqId`.
+  The WebSocket closes after 15 s idle. (Frame order OBSERVED; the 250 ms fallback and 15 s idle
+  policy are this project's implementation choices, INFERRED as compatible.)
+- **Encrypted binary discovery frames.** Same sealed frame layout as `/readyfor/mdns` (below): the
+  phone's nonce prefix selects the paired key, the decrypted JSON carries `cmd:0` and optionally
+  `reqId`. The daemon replies with one sealed binary frame using the same per-pair key, the PC's
+  nonce id, type `1`, and the `cmd:1` invite payload, echoing `reqId`. (Sealed frame reuse:
+  OBSERVED in the reference USB investigation.)
+
+The plaintext path uses WebSocket **text** frames, not a plaintext binary type-2 discovery frame, so
+it does not trigger the phone's "type 2 unpairs" rule. Invites are transport-scoped: a USB-discovered
+request carries only `"usb"` addresses when a USB link is known (falling back to the automatic
+policy set if no local USB policy is available), while Wi-Fi discovery carries only `"wifi"`.
+
+#### Policies and validation over USB
+
+- Pairing QRs and pending invites include `[{ "usb": [...] }, { "wifi": [...] }]`, USB first, with
+  empty lists omitted. USB link addresses are detected on the host separately from Wi-Fi/LAN
+  addresses; `--ip` pins only the Wi-Fi/LAN addresses.
+- USB endpoints and the last USB phone IP are **transient** (memory only) and never written to
+  `phone-endpoints.json`; Wi-Fi endpoints persist there. `smartconnectd status` exposes
+  `usbAvailable`, `usbInterface`, `usbPcAddress`, `usbPhoneAddress`, `usbSpeedMbps`, plus
+  `transport` (`"usb"`/`"wifi"`) and `transportGeneration` for the active session. On startup, stale
+  persisted entries on the stock USB subnet (`192.168.201.0/24`) are dropped, and a detected USB
+  link prunes any persisted endpoint that falls on it, rewriting the file so a former USB address
+  is never dialed as a Wi-Fi/Bluetooth endpoint after unplug.
+- Host USB NIC detection uses Linux sysfs/USB net drivers and macOS System Profiler plus
+  `netstat`/`arp`/`ifconfig`/`ipconfig` (`src/usb.rs`). macOS supports built-in CDC-NCM/ECM
+  interfaces; it has no bundled RNDIS driver, so RNDIS-only gadgets are not detected as USB
+  Ethernet out of the box. Verified on a phone: stock Motorola USB mode enumerates RNDIS-only, and
+  installing the notarized userspace driver TetherKitNext 1.2.0 creates a virtual `fethN` Ethernet
+  pair (no kext, SIP change or `adb`). The daemon recognizes a private-IPv4 `fethN` as a USB link
+  (`OBSERVED` live session over `feth0` with `wss://<PC>:<port>/readyfor/`, `/readyfor/rdp`, key
+  exchange and service sync); `usbSpeedMbps` is `null` for `fethN` because drivers do not report
+  bus speed through System Profiler. The macOS CDC-NCM/ECM path is unit-tested only; Linux drives
+  RNDIS via `rndis_host`.
+
 ### Discovery frame
+
+The same sealed binary frame is used on `/readyfor/mdns` (both directions), on `/readyfor/rdp`
+binary replies, and in Bluetooth LE GATT writes.
 
 ```
 offset  size  field
@@ -579,22 +669,32 @@ BlueZ split it if the negotiated MTU is smaller (INFERRED).
 ### Reconnect behaviour of this project
 
 - After startup (8 s grace), after any session that ends without a Disconnect, and after a desktop
-  Connect that failed, the daemon tries to reconnect: Wi-Fi dial-back to the phone's last known
-  `/readyfor/mdns` endpoint first, then Bluetooth LE (only while the PC's adapter is already on; the
+  Connect that failed, the daemon tries to reconnect: USB dial-back to the phone's last known USB
+  endpoint when a USB link is detected, then Wi-Fi dial-back to the phone's last known
+  `/readyfor/mdns` endpoint, then Bluetooth LE (only while the PC's adapter is already on; the
   daemon never changes its power; `--no-ble-wake` turns this step off). Retries back off over 2, 5,
-  15, 30 and 60 s, then every 300 s; while the phone answers on the LAN the wait is capped at 60 s
-  for the first 15 attempts. Only one attempt runs at a time.
-- Between attempts the daemon checks every 30 s whether the phone is on the LAN, with one TCP
-  connection attempt to its last address (a refusal counts as present). When it comes back after
+  15, 30 and 60 s, then every 300 s; while the phone answers on the LAN/USB link the wait is capped
+  at 60 s for the first 15 attempts. Only one attempt runs at a time.
+- Between attempts the daemon checks every 30 s whether the phone is on the LAN/USB, with one TCP
+  connection attempt to its last addresses (a refusal counts as present). When it comes back after
   being away, the daemon tries at once. It also tries at once after a resume from suspend
-  (boot-time clock running ahead of the monotonic clock), when the PC gains a LAN address, and when
-  the PC's Bluetooth adapter is powered on.
+  (boot-time clock running ahead of the monotonic clock), when the PC gains a LAN or USB address,
+  when a USB network interface attaches, and when the PC's Bluetooth adapter is powered on.
 - A session that receives nothing for 70 s is dropped as dead. The phone answers WebSocket pings
   (OBSERVED on a device) and the daemon pings every 20 s, so a live session is never silent that
   long.
-- The PC's LAN addresses are re-read every 5 s (unless pinned with `--ip`), so invites carry the
-  current ones. The phone's last address is remembered, and a remembered `/readyfor/mdns` endpoint
-  follows the phone to a new address.
+- The PC's LAN and USB addresses are re-read every 5 s (unless pinned with `--ip`), so invites carry
+  the current ones. USB link detection also polls unresolved USB neighbors and link speed; a
+  pending QR/invite is invalidated only when the USB local IPv4 address set changes while
+  disconnected. USB endpoints are never persisted; the phone's last Wi-Fi address and
+  `/readyfor/mdns` endpoint are remembered, and a remembered `/readyfor/mdns` endpoint follows the
+  phone to a new address.
+- If the active USB link disappears, the daemon closes the USB session and lets auto-reconnect try
+  USB first, then Wi-Fi, then Bluetooth LE. An explicit transport switch (`connect` /
+  `switch_transport` with `usb` or `wifi`, or the macOS app buttons) closes the old session without
+  spawning a competing auto-reconnect loop. The daemon classifies a session as USB when either the
+  peer or local address belongs to a detected USB link; a throttled USB rescan runs before
+  classification or phone-advert handling to avoid races with the periodic scan.
 - A phone-side Disconnect (service 0 `cmd 6`) or a desktop Disconnect stops automatic reconnects
   until the user connects again from either side.
 - The last `/readyfor/mdns` endpoint seen for each paired phone is kept across restarts.
@@ -618,6 +718,9 @@ BlueZ split it if the negotiated MTU is smaller (INFERRED).
   pairing works without it (OBSERVED). This project's daemon still starts an experimental
   peripheral that advertises `0x5246` and only logs writes ([`src/ble.rs`](../../src/ble.rs));
   `--no-ble` turns it off.
+- **AOAP / `adb` data tunneling.** Not used for USB connection mode. Smart Connect's stock USB mode
+  exposes a USB Ethernet link (CDC-NCM/ECM or RNDIS) and the phone runs the normal TLS WebSocket
+  control protocol over it; this project needs no `adb` process, root access, or extra phone APK.
 - **Cloud and other channels.** For each PC the phone records which channels reached it: 0 cloud
   broker, 1 and 7 Bluetooth, 2 accessory/USB, 3 Wi-Fi mDNS, 6 file station, 8 USB, 9 cloud push,
   10 peer-to-peer (OBSERVED). A PC first seen over Wi-Fi mDNS gets channel 3. Cloud channels need a

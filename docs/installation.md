@@ -19,7 +19,7 @@ systemd user service, which firewall ports to open, and how to set up the option
 | | |
 |---|---|
 | Phone | A Motorola phone with the Smart Connect app. Tested: motorola edge 60 stylus with Smart Connect 09.0.3.013. Nothing is installed on the phone. |
-| Network | Phone and PC on the same Wi-Fi network and subnet (discovery uses mDNS), able to reach each other. Video goes directly between them over UDP, on the address the phone reached the daemon on (see [Troubleshooting](troubleshooting.md#mirroring-and-app-streaming) for networks where that isn't enough). |
+| Network | Phone and PC on the same Wi-Fi network and subnet (discovery uses mDNS), able to reach each other, or joined by Smart Connect's USB connection mode on a host that drives its USB Ethernet link (CDC-NCM/ECM or RNDIS; no root or `adb`). Stock macOS drives CDC-NCM/ECM natively; stock Motorola phones expose an RNDIS-only link, so macOS needs a userspace RNDIS driver such as TetherKitNext 1.2.0 (one admin authorization, no kext or SIP change) to create a `fethN` interface the daemon detects. Without it, use Wi-Fi on macOS. Video goes directly between them over UDP, on the address the phone reached the daemon on (see [Troubleshooting](troubleshooting.md#mirroring-and-app-streaming) for networks where that isn't enough). |
 | Desktop | A Wayland compositor started as part of a systemd user session (`graphical-session.target`), plus a notification daemon. Developed on niri 26.04 with Noctalia Shell on Arch Linux. |
 | Rust | 1.88 or newer. The crates use edition 2024 and let-chains. |
 
@@ -28,6 +28,7 @@ What each feature needs on the desktop side:
 | Feature | Needs |
 |---|---|
 | Reconnect over Wi-Fi, Connect button | avahi: `avahi-daemon` running, plus `avahi-publish` and `avahi-browse` on `PATH`. Inbound mDNS in the firewall. |
+| USB connection mode | A USB data cable and a host USB Ethernet interface with a private IPv4 address. Linux: a kernel driver such as `cdc_ncm`, `cdc_ether`, `rndis_host` or `cdc_mbim`. macOS: the built-in CDC-NCM/ECM driver, or a userspace RNDIS driver such as TetherKitNext that exposes a configured `fethN` interface for the RNDIS-only link exposed by stock Motorola phones (verified with 1.2.0; not bundled). Without one on stock macOS, use Wi-Fi. The daemon advertises `_readyfor._tcp` with avahi/Bonjour and reuses TCP 52020; no extra packages, root or `adb` needed. |
 | Bluetooth LE wake | BlueZ (`bluetooth.service`) and a Bluetooth LE adapter that is already powered on. The daemon never switches the adapter on for this. |
 | Clipboard | `wl-copy`/`wl-paste` from wl-clipboard. Linux-to-phone sync uses `wl-paste --watch`, which needs a compositor with the data-control protocol. Check with `wl-paste --watch echo changed`. |
 | Notifications | A notification daemon on the session bus (`org.freedesktop.Notifications`): Noctalia, mako, dunst, swaync, … |
@@ -327,8 +328,8 @@ The phone has to reach the PC on:
 
 | Port | Why |
 |---|---|
-| TCP 52020 (inbound; change it with `--port`) | The TLS WebSocket the phone connects to, for pairing, sessions and Connect-button triggers. |
-| UDP 5353 (inbound, mDNS) | Lets the phone find the PC and the PC find the phone, for reconnecting without a QR. |
+| TCP 52020 (inbound; change it with `--port`) | The TLS WebSocket the phone connects to, for pairing, sessions, Connect-button triggers (`/readyfor/mdns`) and USB connection mode discovery (`/readyfor/rdp`). |
+| UDP 5353 (inbound, mDNS) | Lets the phone find the PC and the PC find the phone, for reconnecting without a QR (Wi-Fi and USB discovery). |
 | TCP 2049 (inbound; only for `smartconnect-files serve`, change it with `--port`) | The phone mounts a shared PC folder over NFS in mutual TLS. A running `nfs-server` also uses 2049; pass another `--port` then. Not needed for browsing the phone's files, where the PC connects out. |
 
 Outgoing traffic needs no rules on a typical stateful firewall. That covers the PC dialing the

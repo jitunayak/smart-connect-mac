@@ -1097,6 +1097,13 @@ struct PhoneStatus: Codable, DefaultConstructible {
     var pairingPayload: String?
     var pcAddress: String?
     var phoneAddress: String?
+    var transport: String?
+    var transportGeneration: UInt64?
+    var usbAvailable: Bool?
+    var usbInterface: String?
+    var usbPcAddress: String?
+    var usbPhoneAddress: String?
+    var usbSpeedMbps: Int?
     var notifications: [PhoneNotification] = []
     var receiveDir: String?
     var recentFiles: [ReceivedFile] = []
@@ -1321,10 +1328,24 @@ final class DaemonClient: ObservableObject {
         }
     }
 
-    func connect() {
+    func connect(transport: String? = nil) {
         Task {
             busy = true
-            let r = await request("connect")
+            let r: [String: Any]
+            if let transport {
+                r = await requestJSON(["cmd": "connect", "transport": transport])
+            } else {
+                r = await request("connect")
+            }
+            lastMessage = r["message"] as? String
+            busy = false
+        }
+    }
+
+    func switchTransport(_ transport: String) {
+        Task {
+            busy = true
+            let r = await requestJSON(["cmd": "switch_transport", "transport": transport])
             lastMessage = r["message"] as? String
             busy = false
         }
@@ -3334,9 +3355,11 @@ struct MenuContent: View {
                         .truncationMode(.tail)
                     HStack(spacing: 6) {
                         DeviceStatusPill(
-                            icon: "wifi",
-                            text: s?.wifi == true ? "Wi-Fi" : "Off",
-                            tint: s?.wifi == true ? .green : .secondary)
+                            icon: connected && s?.transport == "usb" ? "cable.connector" : "wifi",
+                            text: connected
+                                ? (s?.transport == "usb" ? "USB" : "Wi-Fi")
+                                : (s?.wifi == true ? "Wi-Fi" : "Off"),
+                            tint: connected ? .green : (s?.wifi == true ? .green : .secondary))
                         DeviceStatusPill(
                             icon: batteryIcon(s),
                             text: s?.battery.map { "\($0)%" } ?? "—",
@@ -4968,9 +4991,9 @@ private struct HomeHeader: View {
                     DeviceStatusPill(icon: "battery.75",
                                      text: s.battery.map { "\($0)%" } ?? "—",
                                      tint: .secondary)
-                    DeviceStatusPill(icon: "wifi",
-                                     text: s.wifi ? "Wi-Fi" : "Off",
-                                     tint: s.wifi ? .green : .secondary)
+                    DeviceStatusPill(icon: s.transport == "usb" ? "cable.connector" : "wifi",
+                                     text: s.transport == "usb" ? "USB" : "Wi-Fi",
+                                     tint: .green)
                 }
             }
         }
@@ -5383,11 +5406,27 @@ struct PhoneView: View {
 
                 HStack(spacing: 24) {
                     if let s = daemon.status {
+                        InfoTile(title: "Connection",
+                                 value: s.connected == true
+                                    ? (s.transport == "usb" ? "USB" : "Wi-Fi")
+                                    : "Not connected",
+                                 icon: s.transport == "usb" ? "cable.connector" : "wifi")
                         InfoTile(title: "Battery", value: s.battery.map { "\($0)%" } ?? "—", icon: "battery.75")
-                        InfoTile(title: "Wi-Fi", value: s.wifi ? "On" : "Off", icon: "wifi")
+                        InfoTile(title: "Phone Wi-Fi", value: s.wifi ? "On" : "Off", icon: "wifi")
                         InfoTile(title: "Bluetooth", value: s.bluetooth ? "On" : "Off", icon: "dot.radiowaves.left.and.right")
+                        if s.usbAvailable == true {
+                            InfoTile(title: "USB link",
+                                     value: s.usbInterface ?? s.usbPcAddress ?? "Available",
+                                     icon: "cable.connector")
+                        }
                     }
                     InfoTile(title: "PC IP", value: daemon.status?.pcAddress ?? "—", icon: "desktopcomputer")
+                }
+
+                if let s = daemon.status, s.usbAvailable == true || s.transport == "usb" {
+                    Text("USB network: \(s.usbInterface ?? "—") · PC \(s.usbPcAddress ?? "—") · Phone \(s.usbPhoneAddress ?? "—")\(s.usbSpeedMbps.map { " · \($0) Mbps" } ?? "")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 // Call card: iPhone-calling style. Ringing first (Accept/Decline), then ongoing (End).
@@ -5417,9 +5456,24 @@ struct PhoneView: View {
                                   systemImage: dndOn ? "moon.fill" : "moon")
                         }
                         .help("Do Not Disturb: stop phone notifications on this Mac")
+                        if daemon.status?.transport == "usb" {
+                            Button("Switch to Wi-Fi") { daemon.switchTransport("wifi") }
+                                .disabled(!daemon.online || daemon.busy)
+                                .help("Dial the phone over Wi-Fi")
+                        } else if daemon.status?.usbAvailable == true {
+                            Button("Switch to USB") { daemon.switchTransport("usb") }
+                                .disabled(!daemon.online || daemon.busy)
+                                .help("Dial the phone over the USB network link")
+                        }
                     } else {
+                        if daemon.status?.usbAvailable == true {
+                            Button("Connect over USB") { daemon.connect(transport: "usb") }
+                                .disabled(!daemon.online || daemon.busy)
+                                .help("Dial the phone over the USB network link")
+                        }
                         Button("Connect") { daemon.connect() }
                             .keyboardShortcut(.defaultAction)
+                            .disabled(!daemon.online || daemon.busy)
                     }
                     Button("Pair new phone…") {
                         _showPairing.wrappedValue = true

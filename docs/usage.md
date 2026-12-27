@@ -87,8 +87,9 @@ systemctl --user stop smartconnectd
 RUST_LOG=debug smartconnectd --no-ble --name "Linux PC"
 ```
 
-Started this way, it prints the pairing QR straight into the terminal. Two options exist for
-protocol work and are off by default:
+Started this way, it prints the pairing QR straight into the terminal. If no private LAN or USB
+IPv4 address exists yet, the daemon stays up and waits for Wi-Fi or a USB cable instead of exiting.
+Two options exist for protocol work and are off by default:
 
 - `--session-log` records every frame exchanged with the phone in
   `~/.local/share/smartconnect-linux/sessions/`, with keys, tokens, passwords, clipboard, SMS and
@@ -102,7 +103,8 @@ see [Installation](installation.md#the-systemd-user-service)).
 
 ## Pairing
 
-Status: ✅
+Status: ✅ Wi-Fi and USB connection mode (Linux built-in drivers; macOS built-in CDC-NCM/ECM or a
+userspace RNDIS driver exposing `fethN`, such as TetherKitNext 1.2.0)
 
 1. Make sure the firewall allows TCP 52020 and mDNS ([Installation](installation.md#firewall)).
 2. Get a QR code:
@@ -122,8 +124,12 @@ Things to know:
   renders a fresh one when it expires, so an open QR window can go stale. Ask for a new one if a
   scan fails.
 - The QR lists the PC's private IPv4 addresses. Docker, libvirt, VPN and similar interfaces are
-  skipped. If the phone tries the wrong address, start the daemon with `--ip <address>` (repeat it
-  for several).
+  skipped. USB link addresses are detected separately and placed in the `usb` policy before
+  `wifi`. If the phone tries the wrong address, start the daemon with `--ip <address>` (repeat it
+  for several); `--ip` pins Wi-Fi/LAN addresses and does not hide detected USB addresses.
+- **USB connection mode:** the same QR works when the phone is on USB; see
+  [USB connection mode](#usb-connection-mode) for the host interface requirement (on stock macOS
+  with an RNDIS-only phone, a userspace RNDIS driver is needed).
 - Right after the first pairing, the new device entry on the phone can show "offline" with a
   Connect button even though the session is up. That is the phone app's ordering, not a failure.
   About 5 s later the daemon asks the phone to reconnect, which fixes it, provided it has seen the
@@ -139,62 +145,120 @@ Things to know:
 
 ## Connecting and disconnecting
 
-Status: ✅ (Wi-Fi reconnect, Bluetooth LE wake, automatic reconnect)
+Status: ✅ (Wi-Fi reconnect, Bluetooth LE wake, automatic reconnect, and USB connection mode on
+Linux or macOS with a userspace RNDIS driver for RNDIS-only phones)
 
 **From the phone:** tap **Connect** or **Disconnect** on the PC's entry in Smart Connect. Connect
 finds the PC over mDNS and asks it for an invite, then the phone dials the PC.
 
 **From the desktop:** the Connect/Disconnect button in the GTK app or the Noctalia panel, the
 Connect button in the macOS app's menu-bar device card or its main window's Home header (and the
-*Phone* page), or:
+*Phone* pane), or:
 
 ```sh
 smartconnectd connect      # prints {"message":"…","ok":true|false}
 smartconnectd disconnect
 ```
 
-A desktop Connect first tries Wi-Fi: it pushes an encrypted invite to the phone's own discovery
-endpoint, using the last address the phone advertised over mDNS. That endpoint only listens while
-Smart Connect is open on the phone. If it fails, the daemon scans for the phone over Bluetooth LE
-for up to 30 s, writes the same invite to it, and the phone then connects over Wi-Fi. This works
-with the app in the background, and is how the genuine Windows PC does it: a backgrounded phone app
-has no Wi-Fi listener at all and never reconnects to a PC by itself. It takes about 5 to 6 s.
-Bluetooth must be on on both devices; the daemon never switches the PC's adapter on (or off) by
-itself, and with Bluetooth off on the PC a backgrounded phone reconnects only when you open Smart
-Connect on it. Only one Connect runs at a time: pressing the button while the daemon is already
-reconnecting waits for that attempt. If a desktop Connect doesn't get through, the daemon keeps
-trying in the background (below).
+A desktop Connect tries **USB first when a USB link is present**, then Wi-Fi: it pushes an
+encrypted invite to the phone's own discovery endpoint, using the last address the phone advertised
+over mDNS (or the USB link's address). That endpoint only listens while Smart Connect is open on
+the phone. If it fails, the daemon scans for the phone over Bluetooth LE for up to 30 s, writes the
+same invite to it, and the phone then connects. This works with the app in the background, and is
+how the genuine Windows PC does it: a backgrounded phone app has no LAN listener at all and never
+reconnects to a PC by itself. It takes about 5 to 6 s. Bluetooth must be on on both devices; the
+daemon never switches the PC's adapter on (or off) by itself, and with Bluetooth off on the PC a
+backgrounded phone reconnects only when you open Smart Connect on it. Only one Connect runs at a
+time: pressing the button while the daemon is already reconnecting waits for that attempt. If a
+desktop Connect doesn't get through, the daemon keeps trying in the background (below).
 
 ```mermaid
 flowchart LR
-  A["Connect<br/>(desktop or auto-reconnect)"] --> B{"phone's mDNS endpoint known<br/>and reachable?"}
+  A["Connect<br/>(desktop or auto-reconnect)"] --> U{"USB link present and<br/>phone USB endpoint known?"}
+  U -- yes --> V["send sealed USB invite<br/>(policies: usb)"]
+  U -- no --> B{"phone's mDNS endpoint known<br/>and reachable?"}
   B -- yes --> C["send sealed invite over Wi-Fi"]
   B -- no --> D["scan Bluetooth LE for the phone (≤ 30 s)"]
   D -- found --> E["write sealed invite over GATT"]
   D -- not found --> F["error: phone not found over Bluetooth"]
-  C --> G["phone dials wss://PC:52020/readyfor/"]
+  V --> G["phone dials wss://PC:52020/readyfor/"]
+  C --> G
   E --> G
 ```
+
+### USB connection mode
+
+Status: ✅ Linux (`rndis_host`/`cdc_ncm`/`cdc_ether`) and macOS (built-in CDC-NCM/ECM or a
+userspace RNDIS driver exposing `fethN`, verified with TetherKitNext 1.2.0)
+
+Smart Connect's **USB connection mode** turns the USB cable into a private Ethernet link between
+the phone and the PC (USB CDC-NCM/ECM or RNDIS; documented stock NCM defaults are
+`192.168.201.162/24` on the PC and `192.168.201.161/24` on the phone). It is not AOAP/`adb`
+tunneling: the phone runs the same TLS WebSocket and Smart Connect services over that link, so no
+root, extra phone app or `adb` dependency is needed. The phone may use a different host address in
+that `/24`; the daemon learns the actual phone IP from its mDNS advert or session.
+
+1. Connect the phone with a data-capable USB cable and turn on **USB connection mode** in Smart
+   Connect on the phone (Android may ask to allow USB tethering).
+2. Make sure the host has a USB Ethernet/CDC-NCM/ECM (or RNDIS) network interface for it. Linux
+   supports all of these through its kernel drivers. macOS ships the driver for CDC-NCM/ECM
+   adapters only; stock Motorola phones in USB connection mode expose an RNDIS-only gadget. For
+   such a phone on macOS, install a userspace RNDIS driver such as
+   [TetherKitNext](https://github.com/AA-EION/TetherKitNext) (verified with v1.2.0). It needs no
+   kernel extension, SIP change or `adb`, but asks for one administrator authorization to create
+   its `feth` network interface. Launch it with the phone connected, then give the system side an
+   IPv4 address: follow its prompt, for example `sudo ipconfig set feth0 DHCP` (or set
+   `192.168.201.162/24` statically if the phone uses the stock subnet). The daemon detects
+   System Profiler USB Ethernet interfaces and `fethN` userspace-RNDIS interfaces automatically,
+   and includes the PC address in pairing QRs and invites. Without such a driver, stock macOS
+   creates no USB interface and the daemon stays on Wi-Fi.
+3. Pairing and connecting work the same way as over Wi-Fi: scan the QR (the QR's `policies` array
+   lists `usb` before `wifi`), tap Connect on the phone, or choose **Connect** / **Connect over
+   USB** on the Mac. The daemon advertises both `_readyformdns._tcp` and `_readyfor._tcp` on the
+   control port and serves `/readyfor/rdp` for the phone's USB discovery handshake.
+4. While connected over USB the macOS app shows a **USB** status pill and, in the **Phone** pane,
+   the USB interface, PC/phone addresses and link speed. Use **Switch to USB** / **Switch to Wi-Fi**
+   to change transport without unpairing, or the control socket's `connect` / `switch_transport`
+   JSON commands (see the [control socket API](control-socket-api.md#connect)).
+5. If the active USB link disappears, the daemon closes only that session and auto-reconnects,
+   trying USB first (if still present), then Wi-Fi, then Bluetooth LE. USB endpoints and the last
+   USB phone IP are transient; `phone-endpoints.json` keeps only Wi-Fi endpoints.
+
+**On macOS:** the daemon detects built-in USB Ethernet/CDC-NCM/ECM interfaces reported by System
+Profiler, plus `fethN` interfaces created by userspace RNDIS drivers. Stock macOS has no bundled
+RNDIS driver, so an RNDIS-only phone needs that userspace driver; `usbSpeedMbps` is `null` for
+`fethN` because those drivers do not report USB bus speed through System Profiler. The macOS
+CDC-NCM/ECM path is unit-tested and has not been exercised on hardware here. See
+[Troubleshooting](troubleshooting.md#usb-connection-mode) if no USB interface is detected.
+
+> Note: the GTK app's controls above are Linux-specific; on macOS use the menu-bar app's **Phone**
+> pane or the control socket. The CLI's plain `smartconnectd connect` uses `transport: auto`
+> (USB first, then Wi-Fi, then Bluetooth); explicit transport selection is available through the
+> JSON control-socket command.
 
 **Automatic reconnect.** If a session drops without a Disconnect, 8 s after the daemon starts, and
 after a desktop Connect that didn't get through, the daemon keeps trying Connect until the phone is
 back. It waits 2, 5, 15, 30 and 60 s between attempts and then every 5 minutes; while the phone
-still answers on the LAN (Smart Connect merely in the background) it retries at least once a minute
-for the first 15 attempts. It also tries straight away when:
+still answers on the LAN/USB link (Smart Connect merely in the background) it retries at least once
+a minute for the first 15 attempts. It also tries straight away when:
 
 - the phone's mDNS advert appears (Smart Connect opened on the phone);
-- the phone answers on Wi-Fi again after being away (checked every 30 s with a single TCP
-  connection attempt to its last address, no Bluetooth needed);
-- this PC wakes from suspend, or gains a LAN address (Wi-Fi back, new network);
+- the phone answers on Wi-Fi/USB again after being away (checked every 30 s with a single TCP
+  connection attempt to its last addresses, no Bluetooth needed);
+- this PC wakes from suspend, or gains a LAN or USB address (Wi-Fi back, new network, USB cable
+  attached);
 - Bluetooth is switched on on this PC.
 
-The daemon follows the PC's LAN addresses, so invites carry the current ones after a network change
-(unless `--ip` pins them). A session that goes silent for 70 s (the phone answers WebSocket pings
-every 20 s) is treated as dead and dropped, which starts the reconnect loop; before, a phone that left
-Wi-Fi could look connected for many minutes.
+The daemon follows the PC's LAN and USB addresses, so invites carry the current ones after a
+network change (unless `--ip` pins them; USB link addresses are still discovered automatically). A
+session that goes silent for 70 s (the phone answers WebSocket pings every 20 s) is treated as dead
+and dropped, which starts the reconnect loop; before, a phone that left Wi-Fi could look connected
+for many minutes.
 
 **Disconnect is respected.** After a Disconnect from either side, the daemon stops reconnecting on
-its own. The next Connect from either side ends that state.
+its own. The next Connect from either side ends that state. An explicit transport switch
+(**Switch to USB/Wi-Fi** or `switch_transport`) closes the old session without starting a competing
+auto-reconnect loop; an unexpected USB unplug keeps auto-reconnect enabled for failover.
 
 ## Tray icon and background running
 
@@ -829,7 +893,6 @@ session log is `~/Library/Logs/SmartConnect/smartconnect-webcam.log`.
   which macOS only loads when signed with a paid Apple Developer account), and pausing the stream
   while no app uses the camera (only the extension can see its readers; neither CoreMediaIO's
   running-somewhere flag nor AVFoundation's in-use flag reports them, OBSERVED).
-- Smart Connect's USB connection mode is not supported; use Wi-Fi.
 
 ### On Linux
 
@@ -1101,7 +1164,7 @@ over the control socket and prints the JSON reply.
 | Option | Default | Meaning |
 |---|---|---|
 | `--port <PORT>` | `52020` | TCP port of the TLS WebSocket the phone connects to. It must be open in the firewall. |
-| `--ip <IP>` | auto | LAN address to put in pairing QRs and invites. Repeat for several. Default: every private IPv4 address except on container, VM and VPN interfaces. |
+| `--ip <IP>` | auto | LAN/Wi-Fi address to put in pairing QRs and invites. Repeat for several. Default: every private IPv4 address except on container, VM and VPN interfaces. USB link addresses are detected separately and included automatically (USB first in `policies`). |
 | `--name <NAME>` | hostname | Name the phone shows for this PC. Saved in `identity.json`. |
 | `--state-dir <DIR>` | `$XDG_DATA_HOME/smartconnect-linux` | Identity, certificate, pairings, pairing QR and session logs. A different directory is a different PC to the phone. |
 | `--token-ttl <SECONDS>` | `180` | How long a pairing QR (invite token) stays valid. |
@@ -1118,7 +1181,7 @@ over the control socket and prints the JSON reply.
 |---|---|
 | `status` | Print the phone status as one JSON line. |
 | `subscribe` | Print the status, then the full status again on every change, until Ctrl+C. |
-| `connect` | Connect to the paired phone now (Wi-Fi, then Bluetooth LE). Usually a few seconds; at worst about a minute (two 30 s Bluetooth scans). If it fails, the daemon keeps retrying in the background. |
+| `connect` | Connect to the paired phone now (USB when a USB link is present, then Wi-Fi, then Bluetooth LE). Usually a few seconds; at worst about a minute (two 30 s Bluetooth scans). If it fails, the daemon keeps retrying in the background. Use the JSON control-socket `connect` / `switch_transport` command to request a specific transport. |
 | `disconnect` | Close the current session and stay disconnected until the next Connect. |
 | `pair` | Make a fresh pairing QR. Prints the SVG path. |
 

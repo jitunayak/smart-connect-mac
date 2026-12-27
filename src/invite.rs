@@ -34,11 +34,35 @@ pub struct Invite {
     pub expires: Instant,
     pub ws_port: u16,
     pub ips: Vec<IpAddr>,
+    pub usb_ips: Vec<IpAddr>,
+}
+
+/// Builds the Android `policies` array (`"usb"` before `"wifi"`, omitting empty lists).
+pub fn policies_json(wifi_ips: &[IpAddr], usb_ips: &[IpAddr]) -> Value {
+    let usb: Vec<String> = usb_ips.iter().map(ToString::to_string).collect();
+    let wifi: Vec<String> = wifi_ips
+        .iter()
+        .filter(|ip| !usb_ips.contains(ip))
+        .map(ToString::to_string)
+        .collect();
+    let mut policies = Vec::new();
+    if !usb.is_empty() {
+        policies.push(json!({ "usb": usb }));
+    }
+    if !wifi.is_empty() {
+        policies.push(json!({ "wifi": wifi }));
+    }
+    Value::Array(policies)
 }
 
 impl Invite {
     pub fn new(ws_port: u16, ips: Vec<IpAddr>, ttl: Duration) -> Self {
-        Self { token: gen_token(), expires: Instant::now() + ttl, ws_port, ips }
+        Self { token: gen_token(), expires: Instant::now() + ttl, ws_port, ips, usb_ips: Vec::new() }
+    }
+
+    pub fn with_usb_ips(mut self, usb_ips: Vec<IpAddr>) -> Self {
+        self.usb_ips = usb_ips;
+        self
     }
 
     pub fn is_valid(&self, token: &str) -> bool {
@@ -51,7 +75,6 @@ impl Invite {
     /// `ble_address` is the PC's Bluetooth MAC; the phone drives the BLE pairing connection off
     /// `RemoteClient.bleAddress`, so without it the phone dials a stale stored address.
     pub fn qr_payload(&self, id: &Identity, ble_address: Option<&str>) -> String {
-        let ips: Vec<String> = self.ips.iter().map(ToString::to_string).collect();
         let ws_data = json!({
             // cmd:1 tells the phone to create the WebSocket and connect as client immediately
             // (the Windows "success" QR). cmd:0 instead makes the phone try a policy exchange that
@@ -67,7 +90,7 @@ impl Invite {
             "token": self.token,
             "fp": id.fp_base64(),
             "wsPort": self.ws_port,
-            "policies": [{ "wifi": ips }],
+            "policies": policies_json(&self.ips, &self.usb_ips),
             "os": OS_WINDOWS,
             "type": TYPE_PC,
             "verCode": VER_CODE,
@@ -138,4 +161,20 @@ pub fn write_svg(payload: &str, path: &Path) -> Result<()> {
     // Owner-only: while valid, the QR's token lets any phone pair with this PC.
     crate::identity::write_private(path, image.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn policies_put_usb_first_and_omit_empty_lists() {
+        let wifi = [IpAddr::V4(Ipv4Addr::new(192, 168, 1, 10))];
+        let usb = [IpAddr::V4(Ipv4Addr::new(192, 168, 201, 219))];
+        assert_eq!(policies_json(&wifi, &usb), json!([{ "usb": ["192.168.201.219"] }, { "wifi": ["192.168.1.10"] }]));
+        assert_eq!(policies_json(&wifi, &[]), json!([{ "wifi": ["192.168.1.10"] }]));
+        assert_eq!(policies_json(&[], &usb), json!([{ "usb": ["192.168.201.219"] }]));
+        assert_eq!(policies_json(&usb, &usb), json!([{ "usb": ["192.168.201.219"] }]));
+    }
 }
