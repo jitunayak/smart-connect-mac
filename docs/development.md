@@ -265,7 +265,12 @@ Mistakes that cost the most debugging time so far. The full details are in the
   `shareHubMountInfo`. A plaintext discovery frame (type 2) makes the phone unpair.
 - **Tiles depend on the service 25 `cap` map**, not only on `serviceVersions`, and each message
   replaces the whole map.
-- **USB connection mode is a network link, not `adb`.** It uses USB Ethernet (CDC-NCM/ECM or RNDIS; macOS has built-in CDC-NCM/ECM drivers only, not RNDIS) and the same TLS control protocol on `/readyfor/` after `_readyfor._tcp` + `/readyfor/rdp` discovery; do not add an `adb` dependency or assume AOAP. Keep USB endpoints transient and out of `phone-endpoints.json`, and put `usb` before `wifi` in invite `policies` while omitting empty lists.
+- **USB connection mode is a network link, not `adb`.** It uses USB Ethernet (CDC-NCM/ECM or RNDIS;
+  macOS has built-in CDC-NCM/ECM drivers, and detects `fethN` from a userspace RNDIS driver such as
+  TetherKitNext for RNDIS-only phones) and the same TLS control protocol on `/readyfor/` after
+  `_readyfor._tcp` + `/readyfor/rdp` discovery; do not add an `adb` dependency or assume AOAP. Keep
+  USB endpoints transient and out of `phone-endpoints.json` (and prune stale USB-subnet entries on
+  load/link refresh), and put `usb` before `wifi` in invite `policies` while omitting empty lists.
 - **Identity fields must be stable and non-empty.** An empty `sn` once made the phone's database
   refuse to commit the pairing. Recovering needed a new PC identity.
 - **ICE:** offer only LAN host candidates. The phone tries every candidate you send, including

@@ -176,8 +176,18 @@ impl Daemon {
     ) -> Self {
         // Last known /readyfor/mdns endpoint per phone, kept across restarts.
         let endpoints_path = session_dir.with_file_name("phone-endpoints.json");
-        let endpoints: HashMap<String, SocketAddr> =
+        let mut endpoints: HashMap<String, SocketAddr> =
             std::fs::read(&endpoints_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Older builds misclassified USB sessions as Wi-Fi and saved an address on the stock USB
+        // subnet. Drop those stale entries instead of dialing them as Wi-Fi/Bluetooth after unplug.
+        let stored_endpoints = endpoints.len();
+        endpoints.retain(|_, addr| !crate::usb::is_stock_usb_subnet(addr.ip()));
+        if endpoints.len() != stored_endpoints {
+            if let Ok(json) = serde_json::to_vec_pretty(&endpoints) {
+                let _ = crate::identity::write_private(&endpoints_path, &json);
+            }
+            warn!(removed = stored_endpoints - endpoints.len(), "dropped stale USB-subnet endpoints from phone-endpoints.json");
+        }
         let receive_dir_config = session_dir.with_file_name("receive-dir");
         let receive_dir = std::fs::read_to_string(&receive_dir_config)
             .ok()
@@ -559,6 +569,16 @@ impl Daemon {
             *self.usb_phone_ip.lock().unwrap() = None;
         } else {
             self.phone_usb_mdns.lock().unwrap().retain(|_, a| crate::usb::is_usb_ip(a.ip(), &links));
+            // If a saved "Wi-Fi" endpoint now falls on a detected USB link, move/remove it so it is
+            // never dialed as Wi-Fi after the cable is unplugged.
+            let mut persisted = self.phone_mdns.lock().unwrap();
+            let before = persisted.len();
+            persisted.retain(|_, a| !crate::usb::is_usb_ip(a.ip(), &links));
+            if persisted.len() != before {
+                if let Ok(json) = serde_json::to_vec_pretty(&*persisted) {
+                    let _ = crate::identity::write_private(&self.endpoints_path, &json);
+                }
+            }
             let mut usb_ip = self.usb_phone_ip.lock().unwrap();
             if usb_ip.is_some_and(|ip| !crate::usb::is_usb_ip(ip, &links)) {
                 *usb_ip = None;
@@ -1578,6 +1598,57 @@ mod usb_failover_tests {
         assert!(!daemon.has_unresolved_usb_neighbor());
         let after: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
         assert_eq!(after["usbPhoneAddress"], "192.168.201.38");
+    }
+
+    #[test]
+    fn stale_usb_endpoints_are_dropped_on_load_and_usb_link_refresh() {
+        let tmp = TempDir::new("stale-usb-endpoints");
+        let id = Identity::load_or_create(&tmp.0, Some("TestPC".into())).unwrap();
+        let pairing = PairingStore::load(&tmp.0).unwrap();
+        let path = tmp.0.join("phone-endpoints.json");
+        let wifi_addr: SocketAddr = "10.60.248.83:11234".parse().unwrap();
+        let stale_usb: SocketAddr = "192.168.201.65:11234".parse().unwrap();
+        let saved = std::collections::HashMap::from([
+            ("phone-1".to_string(), wifi_addr),
+            ("phone-2".to_string(), stale_usb),
+        ]);
+        std::fs::write(&path, serde_json::to_vec_pretty(&saved).unwrap()).unwrap();
+        let daemon = Daemon::new(
+            id,
+            pairing,
+            11000,
+            vec!["10.60.248.150".parse().unwrap()],
+            Duration::from_secs(60),
+            QrOutput { invert: false, svg_path: tmp.0.join("qr.svg") },
+            tmp.0.join("sessions"),
+            None,
+        );
+        assert_eq!(daemon.known_wifi_endpoints(), vec![("phone-1".into(), wifi_addr)]);
+        let persisted: std::collections::HashMap<String, SocketAddr> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted.len(), 1);
+        assert!(!persisted.contains_key("phone-2"));
+
+        // A saved endpoint that later falls on a freshly detected USB link is also removed.
+        let other_usb: SocketAddr = "192.168.50.9:11234".parse().unwrap();
+        daemon.remember_phone_mdns("phone-3", other_usb);
+        let link = crate::usb::UsbLink {
+            iface: "feth0".into(),
+            local_ip: std::net::Ipv4Addr::new(192, 168, 50, 2),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: None,
+            driver: Some("feth (userspace RNDIS)".into()),
+            vendor_id: None,
+            speed_mbps: None,
+            carrier: true,
+        };
+        daemon.apply_usb_links(vec![link]);
+        assert!(!daemon.known_wifi_endpoints().iter().any(|(p, _)| p == "phone-3"));
+        let persisted: std::collections::HashMap<String, SocketAddr> =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(!persisted.contains_key("phone-3"));
+        assert!(persisted.contains_key("phone-1"));
     }
 
     #[test]

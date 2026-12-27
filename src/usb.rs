@@ -97,6 +97,20 @@ pub fn is_usb_ip(ip: IpAddr, links: &[UsbLink]) -> bool {
     find_link_for_ip(ip, links).is_some()
 }
 
+/// Dedicated private subnet used by stock Smart Connect USB NCM/RNDIS links
+/// (`192.168.201.0/24`). Persisted endpoint files from older builds may contain an address here
+/// after USB traffic was misclassified as Wi-Fi; such entries are stale and must not be dialed
+/// as Wi-Fi/Bluetooth endpoints.
+pub fn is_stock_usb_subnet(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, c, host] = v4.octets();
+            [a, b, c] == [192, 168, 201] && host != 0 && host != 255
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub use linux::{
     ArpEntry, RouteEntry, UsbSysInfo, build_usb_links, build_usb_links_with_nm, classify_usb_iface_in,
@@ -105,8 +119,9 @@ pub use linux::{
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    MacArp, MacEthernetInfo, MacRoute, build_macos_links, detect_usb_links, parse_arp_an,
-    parse_ethernet_profiler, parse_ifconfig_running, parse_ipconfig_server, parse_netstat_routes,
+    MacArp, MacEthernetInfo, MacRoute, build_macos_links, detect_usb_links, include_feth_infos,
+    is_feth_iface, parse_arp_an, parse_ethernet_profiler, parse_ifconfig_running,
+    parse_ipconfig_server, parse_netstat_routes,
 };
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -402,9 +417,11 @@ mod linux {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    //! macOS USB NIC detection through System Profiler (`SPEthernetDataType`), `netstat`, `arp`,
-    //! `ipconfig` and `ifconfig`. macOS natively drives CDC-NCM/ECM/USB Ethernet devices; RNDIS
-    //! devices without an installed driver simply won't appear as an Ethernet interface.
+    //! macOS USB NIC detection through System Profiler (`SPEthernetDataType`), `feth` virtual
+    //! Ethernet pairs created by userspace RNDIS drivers, `netstat`, `arp`, `ipconfig` and
+    //! `ifconfig`. macOS natively drives CDC-NCM/ECM/USB Ethernet devices; RNDIS needs a
+    //! userspace RNDIS driver exposing a `feth` pair. Without one, RNDIS devices simply won't
+    //! appear as an Ethernet interface.
 
     use std::collections::HashMap;
     use std::net::Ipv4Addr;
@@ -463,12 +480,13 @@ mod macos {
             return Vec::new();
         }
 
-        let infos = Command::new("system_profiler")
+        let profiled = Command::new("system_profiler")
             .args(["-json", "-detailLevel", "full", "SPEthernetDataType"])
             .output()
             .ok()
             .map(|o| parse_ethernet_profiler(&String::from_utf8_lossy(&o.stdout)))
             .unwrap_or_default();
+        let infos = include_feth_infos(profiled, &iface_addrs);
         let usb_ifaces: Vec<&str> =
             infos.iter().filter(|i| i.usb).map(|i| i.iface.as_str()).collect();
         if usb_ifaces.is_empty() {
@@ -509,6 +527,32 @@ mod macos {
         let links = build_macos_links(&iface_addrs, &infos, &routes, &arps, &running, &dhcp_neighbors);
         debug!(count = links.len(), "usb: scanned host USB NICs");
         links
+    }
+
+    /// `fethN` is a macOS virtual Ethernet pair used by userspace USB RNDIS drivers such as
+    /// TetherKitNext. System Profiler does not list these interfaces, so detect them by name when
+    /// they have an IPv4 address.
+    pub fn is_feth_iface(name: &str) -> bool {
+        name.strip_prefix("feth").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    }
+
+    /// Adds USB Ethernet records for `fethN` interfaces that System Profiler omits.
+    pub fn include_feth_infos(
+        mut profiled: Vec<MacEthernetInfo>,
+        ifaces: &[(String, Ipv4Addr, u8)],
+    ) -> Vec<MacEthernetInfo> {
+        for (iface, _, _) in ifaces {
+            if is_feth_iface(iface) && !profiled.iter().any(|i| i.iface == *iface) {
+                profiled.push(MacEthernetInfo {
+                    iface: iface.clone(),
+                    usb: true,
+                    driver: Some("feth (userspace RNDIS)".into()),
+                    vendor_id: None,
+                    speed_mbps: None,
+                });
+            }
+        }
+        profiled
     }
 
     /// Pure testable assembly of [`UsbLink`] records on macOS.
@@ -777,6 +821,30 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[test]
+    fn stock_usb_subnet_detection() {
+        let link = UsbLink {
+            iface: "usb0".into(),
+            local_ip: Ipv4Addr::new(192, 168, 201, 162),
+            prefix_len: 24,
+            gateway_ip: None,
+            neighbor_ip: None,
+            driver: None,
+            vendor_id: None,
+            speed_mbps: None,
+            carrier: true,
+        };
+        assert!(is_usb_ip("192.168.201.161".parse().unwrap(), &[link.clone()]));
+        assert!(is_usb_ip("192.168.201.65".parse().unwrap(), &[link]));
+        assert!(!is_usb_ip("192.168.202.161".parse().unwrap(), &[]));
+        assert!(is_stock_usb_subnet("192.168.201.65".parse().unwrap()));
+        assert!(is_stock_usb_subnet("192.168.201.1".parse().unwrap()));
+        assert!(!is_stock_usb_subnet("192.168.201.0".parse().unwrap()));
+        assert!(!is_stock_usb_subnet("192.168.201.255".parse().unwrap()));
+        assert!(!is_stock_usb_subnet("10.60.248.83".parse().unwrap()));
+        assert!(!is_stock_usb_subnet("::1".parse().unwrap()));
+    }
+
+    #[test]
     fn moto_ncm_subnet_puts_phone_161_first_in_candidates() {
         let link = UsbLink {
             iface: "usb0".into(),
@@ -1014,6 +1082,50 @@ mod tests {
 
         fn is_motorola(v: Option<u16>) -> bool {
             v == Some(VID_MOTOROLA)
+        }
+
+        #[test]
+        fn detects_feth_interfaces_as_user_space_rndis_links() {
+            assert!(is_feth_iface("feth0"));
+            assert!(is_feth_iface("feth12"));
+            assert!(!is_feth_iface("feth"));
+            assert!(!is_feth_iface("feth0x"));
+            assert!(!is_feth_iface("en7"));
+            let ifaces = vec![
+                ("en0".into(), Ipv4Addr::new(192, 168, 1, 41), 24),
+                ("feth0".into(), Ipv4Addr::new(192, 168, 201, 162), 24),
+            ];
+            let profiled = vec![MacEthernetInfo {
+                iface: "en0".into(),
+                usb: false,
+                driver: Some("AirPort".into()),
+                vendor_id: None,
+                speed_mbps: None,
+            }];
+            let infos = include_feth_infos(profiled, &ifaces);
+            assert_eq!(infos.len(), 2);
+            assert!(infos.iter().any(|i| i.iface == "feth0" && i.usb));
+            let mut running = HashMap::new();
+            running.insert("feth0".into(), true);
+            let links = build_macos_links(
+                &ifaces,
+                &infos,
+                &[],
+                &[MacArp {
+                    iface: "feth0".into(),
+                    ip: Ipv4Addr::new(192, 168, 201, 161),
+                    hw_addr: "aa:bb:cc:dd:ee:ff".into(),
+                }],
+                &running,
+                &HashMap::new(),
+            );
+            assert_eq!(links.len(), 1);
+            assert_eq!(links[0].iface, "feth0");
+            assert_eq!(links[0].local_ip, Ipv4Addr::new(192, 168, 201, 162));
+            assert_eq!(links[0].driver.as_deref(), Some("feth (userspace RNDIS)"));
+            assert_eq!(links[0].neighbor_ip, Some(Ipv4Addr::new(192, 168, 201, 161)));
+            assert!(links[0].is_motorola_smartconnect());
+            assert!(links[0].carrier);
         }
 
         #[test]

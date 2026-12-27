@@ -581,9 +581,11 @@ Permissions and contents are covered in [Security](security.md#data-on-disk).
   exposes a private Ethernet link; the daemon reuses the same TLS control server, discovery frames
   and services, adding only USB NIC detection (`src/usb.rs`), `_readyfor._tcp`/`/readyfor/rdp`
   discovery, `usb`-first invite policies and a transient USB endpoint store. Linux drives
-  CDC-NCM/ECM/RNDIS through kernel modules. macOS uses only built-in CDC-NCM/ECM support and does
-  not install RNDIS kexts or require `adb`; hardware testing showed stock phones expose an
-  RNDIS-only gadget, so USB mode cannot bring up a link on stock macOS there — use Wi-Fi.
+  CDC-NCM/ECM/RNDIS through kernel modules. macOS drives CDC-NCM/ECM natively and does not install
+  RNDIS kexts or require `adb`; stock Motorola phones expose an RNDIS-only gadget, so stock macOS
+  creates no USB interface until a userspace RNDIS driver (for example TetherKitNext 1.2.0, live
+  verified) exposes a `fethN` link that the daemon detects. On stock macOS without such a driver,
+  use Wi-Fi. Stale persisted USB-subnet endpoints are pruned so they are never dialed as Wi-Fi.
 - **The GTK app uses blocking sockets on worker threads.** That keeps it free of tokio. Results
   reach the main loop through `async_channel` and `gio::spawn_blocking`, and notification rows are
   diffed by key so a half-typed reply survives frequent status updates.

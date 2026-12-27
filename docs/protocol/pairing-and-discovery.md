@@ -2,12 +2,14 @@
 
 **Status in this project:** QR pairing, the pairing commit, and reconnect without a QR (PC dial-back
 over Wi-Fi, and Bluetooth LE wake) are implemented and verified on a device. Smart Connect's USB
-connection mode discovery (`_readyfor._tcp` and `/readyfor/rdp`) is implemented for Linux and macOS
-and was live-verified in the reference Linux investigation. On macOS, hardware verification showed
-a stock phone in USB connection mode exposes an RNDIS-only USB Ethernet function; macOS has no
-RNDIS driver, so it creates no USB network interface and the macOS USB path cannot complete with
-that phone (the CDC-NCM/ECM macOS path is untested on hardware). The phone's "Connect" button path
-is implemented, but its last step (the PC answering on the socket the phone opened) is not yet
+connection mode discovery (`_readyfor._tcp` and `/readyfor/rdp`) is implemented for Linux and macOS.
+On macOS, hardware verification showed a stock phone in USB connection mode exposes an RNDIS-only
+USB Ethernet function; stock macOS has no RNDIS driver, so no USB network interface appears without
+a third-party userspace driver such as TetherKitNext 1.2.0. With that driver creating a `fethN`
+interface, a live USB session was verified on macOS: the phone reached `wss://<PC>:<port>/readyfor/`
+over USB, reconnected as the paired device, exchanged keys and synced services (the daemon detects
+`fethN` as a USB link and advertises USB before Wi-Fi). The phone's "Connect" button path is
+implemented, but its last step (the PC answering on the socket the phone opened) is not yet
 verified. PIN pairing and cloud channels are not implemented.
 
 **Implementation:** [`src/identity.rs`](../../src/identity.rs), [`src/invite.rs`](../../src/invite.rs),
@@ -451,13 +453,20 @@ policy set if no local USB policy is available), while Wi-Fi discovery carries o
 - USB endpoints and the last USB phone IP are **transient** (memory only) and never written to
   `phone-endpoints.json`; Wi-Fi endpoints persist there. `smartconnectd status` exposes
   `usbAvailable`, `usbInterface`, `usbPcAddress`, `usbPhoneAddress`, `usbSpeedMbps`, plus
-  `transport` (`"usb"`/`"wifi"`) and `transportGeneration` for the active session.
+  `transport` (`"usb"`/`"wifi"`) and `transportGeneration` for the active session. On startup, stale
+  persisted entries on the stock USB subnet (`192.168.201.0/24`) are dropped, and a detected USB
+  link prunes any persisted endpoint that falls on it, rewriting the file so a former USB address
+  is never dialed as a Wi-Fi/Bluetooth endpoint after unplug.
 - Host USB NIC detection uses Linux sysfs/USB net drivers and macOS System Profiler plus
   `netstat`/`arp`/`ifconfig`/`ipconfig` (`src/usb.rs`). macOS supports built-in CDC-NCM/ECM
   interfaces; it has no bundled RNDIS driver, so RNDIS-only gadgets are not detected as USB
-  Ethernet. Verified on a phone: a stock Motorola phone in USB connection mode enumerates
-  RNDIS-only, so stock macOS cannot bring up the link; the macOS CDC-NCM/ECM path remains
-  unverified on hardware, while Linux drives RNDIS via `rndis_host`.
+  Ethernet out of the box. Verified on a phone: stock Motorola USB mode enumerates RNDIS-only, and
+  installing the notarized userspace driver TetherKitNext 1.2.0 creates a virtual `fethN` Ethernet
+  pair (no kext, SIP change or `adb`). The daemon recognizes a private-IPv4 `fethN` as a USB link
+  (`OBSERVED` live session over `feth0` with `wss://<PC>:<port>/readyfor/`, `/readyfor/rdp`, key
+  exchange and service sync); `usbSpeedMbps` is `null` for `fethN` because drivers do not report
+  bus speed through System Profiler. The macOS CDC-NCM/ECM path is unit-tested only; Linux drives
+  RNDIS via `rndis_host`.
 
 ### Discovery frame
 

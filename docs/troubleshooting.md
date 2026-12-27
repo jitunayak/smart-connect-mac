@@ -115,12 +115,12 @@ systemctl --user restart smartconnectd
 
 ## USB connection mode
 
-Status: implemented for Linux and for CDC-NCM/ECM USB Ethernet links; **verified on a phone that
-stock Smart Connect USB mode exposes RNDIS-only, which stock macOS cannot drive — so USB
-connection mode is unavailable on stock macOS with such a phone.** Smart Connect's USB connection
-mode creates a USB Ethernet link, either CDC-NCM/ECM or RNDIS (not AOAP/`adb`); no root, extra
-phone APK or `adb` is needed, but the host must expose a wired USB network interface with a
-private IPv4 address.
+Status: implemented for Linux and macOS. Verified on a phone over USB on macOS with a userspace
+RNDIS driver (TetherKitNext 1.2.0): stock Smart Connect USB mode exposes an RNDIS-only gadget,
+which stock macOS cannot drive by itself, but a userspace RNDIS driver creates a `fethN` Ethernet
+interface that the daemon detects. Smart Connect's USB connection mode creates a USB Ethernet
+link, either CDC-NCM/ECM or RNDIS (not AOAP/`adb`); no extra phone APK, root or runtime `adb` is
+needed, but the host must expose a wired USB network interface with a private IPv4 address.
 
 - **`usbAvailable:false` / `usbInterface:null` in `smartconnectd status`, or
   `no USB network interface detected; plug in phone with USB tethering or Smart Connect USB enabled`:**
@@ -128,19 +128,31 @@ private IPv4 address.
      unlock the phone and accept any USB tethering prompt.
   2. Confirm the host created a USB Ethernet interface with an IPv4 address. Linux:
      `ip -br addr`, `lsusb`, `dmesg | tail`; look for drivers such as `cdc_ncm`, `cdc_ether`,
-     `rndis_host` or `cdc_mbim`. macOS:
+     `rndis_host` or `cdc_mbim`. macOS: `ifconfig -l | tr ' ' '\n' | grep -E '^(en|feth)'`,
      `system_profiler -json -detailLevel full SPEthernetDataType` and **System Settings →
-     Network**. The interface must have carrier and a private IPv4 address (stock NCM uses
-     `192.168.201.162/24` for the PC and `192.168.201.161/24` for the phone).
+     Network**. The interface must have carrier and a private IPv4 address (stock NCM defaults are
+     `192.168.201.162/24` for the PC and `192.168.201.161/24` for the phone; the phone's actual
+     host address can differ).
   3. macOS ships drivers for USB Ethernet/CDC-NCM/ECM adapters, **not RNDIS**. Stock Motorola
      phones in Smart Connect USB connection mode expose an RNDIS-only gadget (`RNDIS
      Communications Control` / `RNDIS Ethernet Data`), which macOS does not bind to any network
-     interface — verified on a phone. This project does not install kernel extensions or vendor
-     drivers; pair and connect over Wi-Fi on macOS for such a phone. Linux supports RNDIS via
-     `rndis_host`.
-  4. The daemon only considers wired USB interfaces with a private IPv4 address. An IPv6-only or
-     unconfigured interface is not detected; fix DHCP/network settings or use `--ip` only for
-     Wi-Fi/LAN addresses (`--ip` does not create a USB link).
+     interface. Install a userspace RNDIS driver such as
+     [TetherKitNext](https://github.com/AA-EION/TetherKitNext) (verified with v1.2.0; not bundled
+     by this project), launch it, authorize its background helper, and give the `fethN` system
+     interface an IPv4 address — for example `sudo ipconfig set feth0 DHCP`, or statically
+     `sudo ifconfig feth0 inet 192.168.201.162 netmask 255.255.255.0 up` if DHCP doesn't answer.
+     It needs no kernel extension, SIP change or `adb`. Without a driver, pair and connect over
+     Wi-Fi on macOS; Linux supports RNDIS via `rndis_host`.
+  4. The daemon detects USB interfaces from System Profiler and `fethN` userspace-RNDIS interfaces
+     only when they have a private IPv4 address. An IPv6-only or unconfigured interface is not
+     detected; fix DHCP/network settings or use `--ip` only for Wi-Fi/LAN addresses (`--ip` does
+     not create a USB link).
+- **`usbAvailable:true` and `usbInterface:"feth0"`, but the phone doesn't connect:** check the
+  configured IPv4 address, carrier and route on `feth0` (`ifconfig feth0`, `netstat -rn -f inet`);
+  the phone should answer on the link with `_readyfor._tcp`/mDNS. If `usbPhoneAddress` still shows
+  the `.161` candidate while the phone has another host address, the daemon learns the real one as
+  soon as the phone contacts `/readyfor/rdp` or its mDNS advert arrives. `usbSpeedMbps` is `null`
+  for `fethN` because userspace drivers don't report USB bus speed to System Profiler.
 - **USB link detected but the phone doesn't connect:**
   - Check `_readyfor._tcp` is advertised at startup and `/readyfor/rdp` is reachable on the
     control port. The daemon logs `mdns: advertising _readyfor._tcp` and serves `/readyfor/rdp`;
@@ -152,16 +164,24 @@ private IPv4 address.
     over either link) or the Bluetooth path.
   - An invite pushed on USB lists only `"usb"` addresses; if the phone's USB link has no route to
     the PC's USB address, reconnect the cable or restart USB connection mode on the phone.
-- **Connected, but `transport` is still `"wifi"`:** the phone may still be using its Wi-Fi route.
-  Use **Switch to USB** in the macOS Phone pane, or send
+- **Connected, but `transport` is still `"wifi"`:** the phone may still be using its Wi-Fi route
+  (for example, if an older build did not classify the USB interface as USB). On a current build
+  confirm `usbAvailable:true` and use **Switch to USB** in the macOS Phone pane, or send
   `{"cmd":"switch_transport","transport":"usb"}` (also `"connect"` with `"transport":"usb"`). The
   control socket rejects an unknown transport with `unknown transport "<x>"`.
+- **macOS USB link missing:** check `usbAvailable` only after `fethN` has an IPv4 address; if you
+  use a third-party userspace RNDIS driver, keep its helper authorized in **System Settings →
+  General → Login Items & Extensions** and restart the driver if the phone re-enumerates. The
+  daemon follows the PC's LAN and USB addresses, so an interface that appears after startup is
+  picked up by the periodic scan.
 - **Cable unplugged while connected over USB:** the daemon closes the USB session and
   auto-reconnects, trying USB first (if present), then Wi-Fi, then Bluetooth LE. USB endpoints and
   the last USB phone IP are transient and never overwrite `phone-endpoints.json`, so the saved
-  Wi-Fi reconnect path is preserved. A manual **Switch to Wi-Fi** / `switch_transport` explicitly
-  closes the old session without starting a competing auto-reconnect loop; a normal Disconnect still
-  suppresses automatic reconnect as usual.
+  Wi-Fi reconnect path is preserved. Older builds could save a USB-subnet address there; the
+  daemon now drops stock-subnet (`192.168.201.0/24`) and detected USB-link entries on startup and
+  link refresh so they are not dialed as Wi-Fi/Bluetooth. A manual **Switch to Wi-Fi** /
+  `switch_transport` explicitly closes the old session without starting a competing auto-reconnect
+  loop; a normal Disconnect still suppresses automatic reconnect as usual.
 - **What to collect:** include `smartconnectd status` fields `transport`, `transportGeneration`,
   `usbAvailable`, `usbInterface`, `usbPcAddress`, `usbPhoneAddress`, `usbSpeedMbps` (redact real
   addresses before opening an issue) and the `mdns:`/`usb-rdp:` log lines. Do not include raw USB

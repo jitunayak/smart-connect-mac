@@ -103,8 +103,8 @@ see [Installation](installation.md#the-systemd-user-service)).
 
 ## Pairing
 
-Status: ✅ Wi-Fi · ❌ USB connection mode on stock macOS (a stock phone exposes an RNDIS-only
-gadget, which stock macOS has no driver for; implemented for Linux and CDC-NCM/ECM hosts)
+Status: ✅ Wi-Fi and USB connection mode (Linux built-in drivers; macOS built-in CDC-NCM/ECM or a
+userspace RNDIS driver exposing `fethN`, such as TetherKitNext 1.2.0)
 
 1. Make sure the firewall allows TCP 52020 and mDNS ([Installation](installation.md#firewall)).
 2. Get a QR code:
@@ -128,8 +128,8 @@ Things to know:
   `wifi`. If the phone tries the wrong address, start the daemon with `--ip <address>` (repeat it
   for several); `--ip` pins Wi-Fi/LAN addresses and does not hide detected USB addresses.
 - **USB connection mode:** the same QR works when the phone is on USB; see
-  [USB connection mode](#usb-connection-mode) for the USB network interface requirement and the
-  macOS hardware-verification status.
+  [USB connection mode](#usb-connection-mode) for the host interface requirement (on stock macOS
+  with an RNDIS-only phone, a userspace RNDIS driver is needed).
 - Right after the first pairing, the new device entry on the phone can show "offline" with a
   Connect button even though the session is up. That is the phone app's ordering, not a failure.
   About 5 s later the daemon asks the phone to reconnect, which fixes it, provided it has seen the
@@ -145,8 +145,8 @@ Things to know:
 
 ## Connecting and disconnecting
 
-Status: ✅ (Wi-Fi reconnect, Bluetooth LE wake, automatic reconnect) · ❌ (USB connection mode on
-stock macOS with an RNDIS-only phone; implemented for Linux and CDC-NCM/ECM hosts)
+Status: ✅ (Wi-Fi reconnect, Bluetooth LE wake, automatic reconnect, and USB connection mode on
+Linux or macOS with a userspace RNDIS driver for RNDIS-only phones)
 
 **From the phone:** tap **Connect** or **Disconnect** on the PC's entry in Smart Connect. Connect
 finds the PC over mDNS and asks it for an invite, then the phone dials the PC.
@@ -188,24 +188,30 @@ flowchart LR
 
 ### USB connection mode
 
-Status: ❌ unavailable on stock macOS with a stock Motorola phone (verified: the phone exposes an
-RNDIS-only USB Ethernet link, and macOS ships no RNDIS driver); implemented and unit-tested for
-Linux (`rndis_host`/`cdc_ncm`/`cdc_ether`) and CDC-NCM/ECM hosts
+Status: ✅ Linux (`rndis_host`/`cdc_ncm`/`cdc_ether`) and macOS (built-in CDC-NCM/ECM or a
+userspace RNDIS driver exposing `fethN`, verified with TetherKitNext 1.2.0)
 
 Smart Connect's **USB connection mode** turns the USB cable into a private Ethernet link between
 the phone and the PC (USB CDC-NCM/ECM or RNDIS; documented stock NCM defaults are
 `192.168.201.162/24` on the PC and `192.168.201.161/24` on the phone). It is not AOAP/`adb`
 tunneling: the phone runs the same TLS WebSocket and Smart Connect services over that link, so no
-root, extra phone app or `adb` dependency is needed.
+root, extra phone app or `adb` dependency is needed. The phone may use a different host address in
+that `/24`; the daemon learns the actual phone IP from its mDNS advert or session.
 
 1. Connect the phone with a data-capable USB cable and turn on **USB connection mode** in Smart
    Connect on the phone (Android may ask to allow USB tethering).
 2. Make sure the host has a USB Ethernet/CDC-NCM/ECM (or RNDIS) network interface for it. Linux
    supports all of these through its kernel drivers. macOS ships the driver for CDC-NCM/ECM
-   adapters only and does not drive RNDIS; stock Motorola phones in USB connection mode expose an
-   RNDIS-only gadget, so macOS creates no USB network interface and the daemon stays on Wi-Fi. The
-   daemon detects any supported interface automatically and includes its PC address in pairing QRs
-   and invites.
+   adapters only; stock Motorola phones in USB connection mode expose an RNDIS-only gadget. For
+   such a phone on macOS, install a userspace RNDIS driver such as
+   [TetherKitNext](https://github.com/AA-EION/TetherKitNext) (verified with v1.2.0). It needs no
+   kernel extension, SIP change or `adb`, but asks for one administrator authorization to create
+   its `feth` network interface. Launch it with the phone connected, then give the system side an
+   IPv4 address: follow its prompt, for example `sudo ipconfig set feth0 DHCP` (or set
+   `192.168.201.162/24` statically if the phone uses the stock subnet). The daemon detects
+   System Profiler USB Ethernet interfaces and `fethN` userspace-RNDIS interfaces automatically,
+   and includes the PC address in pairing QRs and invites. Without such a driver, stock macOS
+   creates no USB interface and the daemon stays on Wi-Fi.
 3. Pairing and connecting work the same way as over Wi-Fi: scan the QR (the QR's `policies` array
    lists `usb` before `wifi`), tap Connect on the phone, or choose **Connect** / **Connect over
    USB** on the Mac. The daemon advertises both `_readyformdns._tcp` and `_readyfor._tcp` on the
@@ -218,11 +224,11 @@ root, extra phone app or `adb` dependency is needed.
    trying USB first (if still present), then Wi-Fi, then Bluetooth LE. USB endpoints and the last
    USB phone IP are transient; `phone-endpoints.json` keeps only Wi-Fi endpoints.
 
-**On macOS:** the USB path is implemented and unit-tested with synthetic System Profiler,
-`netstat`, `arp`, `ifconfig` and `ipconfig` output. Hardware testing with a stock Motorola phone
-showed it exposes an RNDIS-only USB gadget (no CDC-NCM/ECM interface), which stock macOS does not
-drive; no USB network interface appears, so use Wi-Fi on macOS for such a phone. The NCM/ECM path
-remains available for phones that expose it, but has not been exercised on hardware here. See
+**On macOS:** the daemon detects built-in USB Ethernet/CDC-NCM/ECM interfaces reported by System
+Profiler, plus `fethN` interfaces created by userspace RNDIS drivers. Stock macOS has no bundled
+RNDIS driver, so an RNDIS-only phone needs that userspace driver; `usbSpeedMbps` is `null` for
+`fethN` because those drivers do not report USB bus speed through System Profiler. The macOS
+CDC-NCM/ECM path is unit-tested and has not been exercised on hardware here. See
 [Troubleshooting](troubleshooting.md#usb-connection-mode) if no USB interface is detected.
 
 > Note: the GTK app's controls above are Linux-specific; on macOS use the menu-bar app's **Phone**
