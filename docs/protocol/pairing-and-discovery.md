@@ -7,10 +7,12 @@ On macOS, hardware verification showed a stock phone in USB connection mode expo
 USB Ethernet function; stock macOS has no RNDIS driver, so no USB network interface appears without
 a third-party userspace driver such as TetherKitNext 1.2.0. With that driver creating a `fethN`
 interface, a live USB session was verified on macOS: the phone reached `wss://<PC>:<port>/readyfor/`
-over USB, reconnected as the paired device, exchanged keys and synced services (the daemon detects
-`fethN` as a USB link and advertises USB before Wi-Fi). The phone's "Connect" button path is
-implemented, but its last step (the PC answering on the socket the phone opened) is not yet
-verified. PIN pairing and cloud channels are not implemented.
+over USB, reconnected as the paired device, exchanged keys and synced services. The rebuilt daemon
+was live-verified reporting `transport:"usb"`, `usbAvailable:true`, `usbInterface:"feth0"` and
+USB-before-Wi-Fi `policies`, and auto-reconnected over USB after an RNDIS link drop; a live
+switch/failover to Wi-Fi was not exercised because the test phone had Wi-Fi disabled. The phone's
+"Connect" button path is implemented, but its last step (the PC answering on the socket the phone
+opened) is not yet verified. PIN pairing and cloud channels are not implemented.
 
 **Implementation:** [`src/identity.rs`](../../src/identity.rs), [`src/invite.rs`](../../src/invite.rs),
 [`src/server.rs`](../../src/server.rs), [`src/pairing.rs`](../../src/pairing.rs),
