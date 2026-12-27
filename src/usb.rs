@@ -840,7 +840,7 @@ mod tests {
         assert!(is_stock_usb_subnet("192.168.201.1".parse().unwrap()));
         assert!(!is_stock_usb_subnet("192.168.201.0".parse().unwrap()));
         assert!(!is_stock_usb_subnet("192.168.201.255".parse().unwrap()));
-        assert!(!is_stock_usb_subnet("10.60.248.83".parse().unwrap()));
+        assert!(!is_stock_usb_subnet("192.168.1.21".parse().unwrap()));
         assert!(!is_stock_usb_subnet("::1".parse().unwrap()));
     }
 
@@ -966,7 +966,7 @@ mod tests {
             );
             let arps = parse_proc_net_arp(
                 "IP address       HW type     Flags       HW address            Mask     Device\n\
-                 10.239.6.210     0x1         0x2         aa:bb:cc:dd:ee:ff     *        enp4s0f3u2\n",
+                 192.168.1.22     0x1         0x2         aa:bb:cc:dd:ee:ff     *        enp4s0f3u2\n",
             );
             let ifaces = vec![
                 ("enp4s0f3u2".into(), Ipv4Addr::new(10, 239, 6, 59), 24),

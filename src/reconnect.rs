@@ -364,7 +364,7 @@ mod tests {
             carrier: true,
         };
         let raw = vec![
-            ("en0".into(), "10.60.248.150".parse().unwrap()),
+            ("en0".into(), "192.168.1.20".parse().unwrap()),
             ("en10".into(), "192.168.201.162".parse().unwrap()),
             ("utun0".into(), "172.16.0.1".parse().unwrap()),
         ];
@@ -372,7 +372,7 @@ mod tests {
             order_lan_ips(&raw, &[link]),
             vec![
                 "192.168.201.162".parse::<IpAddr>().unwrap(),
-                "10.60.248.150".parse::<IpAddr>().unwrap(),
+                "192.168.1.20".parse::<IpAddr>().unwrap(),
             ]
         );
     }

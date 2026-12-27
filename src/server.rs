@@ -1563,7 +1563,7 @@ mod usb_failover_tests {
             id,
             pairing,
             11000,
-            vec!["10.60.248.150".parse().unwrap()],
+            vec!["192.168.1.20".parse().unwrap()],
             Duration::from_secs(60),
             QrOutput { invert: false, svg_path: dir.join("qr.svg") },
             dir.join("sessions"),
@@ -1606,7 +1606,7 @@ mod usb_failover_tests {
         let id = Identity::load_or_create(&tmp.0, Some("TestPC".into())).unwrap();
         let pairing = PairingStore::load(&tmp.0).unwrap();
         let path = tmp.0.join("phone-endpoints.json");
-        let wifi_addr: SocketAddr = "10.60.248.83:11234".parse().unwrap();
+        let wifi_addr: SocketAddr = "192.168.1.21:11234".parse().unwrap();
         let stale_usb: SocketAddr = "192.168.201.65:11234".parse().unwrap();
         let saved = std::collections::HashMap::from([
             ("phone-1".to_string(), wifi_addr),
@@ -1617,7 +1617,7 @@ mod usb_failover_tests {
             id,
             pairing,
             11000,
-            vec!["10.60.248.150".parse().unwrap()],
+            vec!["192.168.1.20".parse().unwrap()],
             Duration::from_secs(60),
             QrOutput { invert: false, svg_path: tmp.0.join("qr.svg") },
             tmp.0.join("sessions"),
@@ -1666,7 +1666,7 @@ mod usb_failover_tests {
             speed_mbps: Some(480),
             carrier: true,
         };
-        let wifi_addr: SocketAddr = "10.60.248.83:11234".parse().unwrap();
+        let wifi_addr: SocketAddr = "192.168.1.21:11234".parse().unwrap();
         let usb_addr: SocketAddr = "192.168.201.161:11234".parse().unwrap();
 
         daemon.remember_phone_mdns("phone-1", wifi_addr);
@@ -1714,13 +1714,13 @@ mod usb_failover_tests {
         );
         assert_eq!(
             daemon.ips_for_transport(Transport::Wifi),
-            vec!["10.60.248.150".parse::<IpAddr>().unwrap()]
+            vec!["192.168.1.20".parse::<IpAddr>().unwrap()]
         );
         assert_eq!(
             daemon.ips_for_transport(Transport::Auto),
             vec![
                 "192.168.201.162".parse::<IpAddr>().unwrap(),
-                "10.60.248.150".parse::<IpAddr>().unwrap(),
+                "192.168.1.20".parse::<IpAddr>().unwrap(),
             ]
         );
         let status: Value = serde_json::from_str(&daemon.status.snapshot()).unwrap();
@@ -1763,9 +1763,9 @@ mod usb_failover_tests {
     async fn manual_switch_drop_does_not_spawn_competing_reconnect() {
         let tmp = TempDir::new("manual-switch");
         let daemon = Arc::new(make_test_daemon(&tmp.0));
-        let (id, _kick) = daemon.begin_session(Transport::Wifi, Some("10.60.248.150".parse().unwrap()));
+        let (id, _kick) = daemon.begin_session(Transport::Wifi, Some("192.168.1.20".parse().unwrap()));
         assert!(daemon.drop_active_for_manual_switch());
-        daemon.end_session(id, "10.60.248.150:1234".parse().unwrap());
+        daemon.end_session(id, "192.168.1.20:1234".parse().unwrap());
         assert!(!daemon.reconnecting.load(Ordering::SeqCst));
 
         // A normal unplug drop still auto-reconnects.
